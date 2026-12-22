@@ -87,7 +87,7 @@ fn variables(map: &mut Map<String, Json>) -> HashMap<String, Value> {
         .collect()
 }
 
-fn scene(source: &Json) -> Scene {
+pub(super) fn scene(source: &Json) -> Scene {
     let mut scene = Scene::new();
     scene.set_root_props(&strings(source.get("root_props")));
     for layer in items(source, "layers") {
@@ -129,7 +129,7 @@ fn scene(source: &Json) -> Scene {
     scene
 }
 
-fn audio(source: &Json) -> AudioSnapshot {
+pub(super) fn audio(source: &Json) -> AudioSnapshot {
     let channel = |value: &Json| AudioChannelSnapshot {
         id: text(value, "id"),
         file: text(value, "file"),
@@ -148,7 +148,7 @@ fn audio(source: &Json) -> AudioSnapshot {
     }
 }
 
-fn message_text(source: &Json) -> MessageTextSnapshot {
+pub(super) fn message_text(source: &Json) -> MessageTextSnapshot {
     let mut snapshot = MessageTextSnapshot::default();
     for layer in items(source, "text_layers") {
         let id = text(layer, "id");

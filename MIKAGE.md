@@ -27,6 +27,7 @@ Kept on purpose: the Vulkan backend (headless runs on Linux), the GL backend (op
 - `crates/mikage-artemis` (GPL-3.0-or-later): the C interface the app uses, with its own mixer and a headless runner (`mikage-artemis-run`). It makes the root package a Cargo workspace.
 - `src/runtime/host_controls.rs`, `src/text/glyph/fallback.rs` (GPL-3.0-or-later): what that host needs from the core: the game's controls and menu buttons, and fallback fonts.
 - `src/save/openartemis.rs` (GPL-3.0-or-later): reads saves from openArtemis, the engine Mikage used before. `src/runtime/save_io.rs` calls it for numbered saves, `saveg.dat` and `system.dat`, and keeps the old file as `<name>.openartemis` before replacing it.
+- `src/save/official.rs` (GPL-3.0-or-later): reads the original engine's `BOWX`, `BOWG` and `BOWS` saves (ported from openArtemis); nothing writes them. `src/runtime/save_io.rs` uses it like the above and keeps the old file as `<name>.official`. Read history is imported only while there is no `aread.dat`. Adds `flate2` to the `legacy` feature.
 
 ## Upstream syncs
 

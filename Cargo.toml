@@ -21,6 +21,8 @@ art3m1s-render = { path = "crates/art3m1s-render", features = ["artemis-frame", 
 pfs-upk-rust = { path = "crates/pfs-upk-rust", optional = true }
 art3m1s-media = { path = "crates/art3m1s-media", optional = true }
 encoding_rs = "0.8"
+# Reads the original engine's saves.
+flate2 = { version = "1", optional = true }
 glam = "0.30"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
@@ -37,6 +39,7 @@ ctt-astcenc = { version = "0.5", optional = true }
 default = ["metal-backend", "vulkan-backend"]
 host-abi-v2 = []
 legacy = [
+    "dep:flate2",
     "dep:pfs-upk-rust",
     "dep:art3m1s-media",
     "dep:ctt-astcenc",

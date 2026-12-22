@@ -1,11 +1,10 @@
 use super::CoreRuntime;
 use crate::backend::{TextureData, TextureDesc};
-use crate::save::openartemis;
 use crate::save::read_history::AREAD_FILE;
 use crate::save::system::{
     SAVEG_FILE, SYSTEM_FILE, apply_persistent_variables, persistent_system_snapshot,
 };
-use crate::save::{AUTOSAVE_FILE, AudioSnapshot};
+use crate::save::{AUTOSAVE_FILE, AudioSnapshot, official, openartemis};
 use image::ImageEncoder;
 use std::collections::HashMap;
 
@@ -47,12 +46,19 @@ impl CoreRuntime {
         Ok(())
     }
 
-    /// Writes a save, first keeping a copy of an openArtemis file it replaces.
+    /// Writes a save, first keeping a copy of another engine's file it replaces.
     fn write_save_file(&self, path: &str, data: &[u8]) -> Result<(), String> {
-        if let Ok(old) = self.resources.read_file(path)
-            && openartemis::is_openartemis_save(&old)
-        {
-            self.resources.write(&format!("{path}.openartemis"), &old)?;
+        if let Ok(old) = self.resources.read_file(path) {
+            let kept = if openartemis::is_openartemis_save(&old) {
+                Some("openartemis")
+            } else if official::is_official_save(&old) {
+                Some("official")
+            } else {
+                None
+            };
+            if let Some(kept) = kept {
+                self.resources.write(&format!("{path}.{kept}"), &old)?;
+            }
         }
         self.resources.write(path, data)
     }
@@ -145,6 +151,27 @@ impl CoreRuntime {
         Ok(())
     }
 
+    /// Takes the read history of the original engine's global save, unless this
+    /// engine has written its own. The next `syssave` stores it.
+    fn import_official_read_lines(&mut self, bytes: &[u8]) {
+        let own = self
+            .save_path_for(AREAD_FILE)
+            .is_ok_and(|path| self.resources.read_file(&path).is_ok());
+        if own {
+            return;
+        }
+        match official::decode_read_lines(bytes, self.interpreter.config().encoding) {
+            Ok(lines) if !lines.is_empty() => {
+                self.control.read_lines_import(lines);
+                self.read_dirty = true;
+            }
+            Ok(_) => {}
+            Err(error) => {
+                crate::core_warn!("[runtime] {}", error);
+            }
+        }
+    }
+
     /// 把已读记录写入 `aread.dat`（脏时才写）。
     fn save_aread(&mut self) -> Result<(), String> {
         if !self.read_dirty {
@@ -196,6 +223,8 @@ impl CoreRuntime {
             let decoded: Result<HashMap<String, asb_interpreter::Value>, String> =
                 if openartemis::is_openartemis_save(&bytes) {
                     openartemis::decode_variables(&bytes)
+                } else if official::is_official_save(&bytes) {
+                    official::decode_variables(&bytes, self.interpreter.config().encoding)
                 } else {
                     serde_json::from_slice(&bytes).map_err(|error| error.to_string())
                 };
@@ -206,6 +235,9 @@ impl CoreRuntime {
                     continue;
                 }
             };
+            if is_global && official::is_official_save(&bytes) {
+                self.import_official_read_lines(&bytes);
+            }
             let total = map.len();
             let loaded = apply_persistent_variables(&mut self.interpreter, map, is_global);
             crate::core_info!(
@@ -271,6 +303,8 @@ impl CoreRuntime {
         );
         let data: crate::save::SaveData = if openartemis::is_openartemis_save(&bytes) {
             openartemis::decode_save(&bytes)?
+        } else if official::is_official_save(&bytes) {
+            official::decode_save(&bytes, self.interpreter.config().encoding)?
         } else {
             serde_json::from_slice(&bytes).map_err(|e| e.to_string())?
         };
@@ -345,6 +379,18 @@ impl CoreRuntime {
         }
 
         self.pending_message_text = data.message_text.clone();
+        if data.scene_holds_menu
+            && let Some(text) = self.pending_message_text.as_mut()
+        {
+            // The menu's own texts go with the layers that onLoad deleted.
+            let layers = self.compositor.scene();
+            let gone = |id: &str| {
+                data.scene
+                    .as_ref()
+                    .is_some_and(|scene| nearest_layer(scene, id) != nearest_layer(layers, id))
+            };
+            text.layers.retain(|layer| !gone(&layer.id));
+        }
         if waiting {
             // Keep the saved message pending while onLoad follow-up runs,
             // then stop before the message macro's post-wait cleanup.
@@ -591,6 +637,16 @@ fn normalize_relative_path(path: &str) -> Option<String> {
 
 /// 供事件侧钩子（var system=file_exists save=1 / file_update_time）使用的
 /// 存档路径归一入口，与 [`CoreRuntime::save_path_for`] 同一套规则。
+/// The layer with this id, or the closest ancestor that exists.
+fn nearest_layer<'a>(scene: &crate::compositor::Scene, mut id: &'a str) -> Option<&'a str> {
+    loop {
+        if scene.get(id).is_some() {
+            return Some(id);
+        }
+        id = id.rsplit_once('.')?.0;
+    }
+}
+
 pub(super) fn qualify_save_path_for_hooks(file: &str, savepath: &str) -> Result<String, String> {
     qualify_save_path(file, savepath)
 }
