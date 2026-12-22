@@ -3164,9 +3164,13 @@ impl Interpreter {
             // A load-restored click wait is deliberately held while onLoad
             // follow-up helpers jump through another script.  Keep that
             // checkpoint until the helper returns to the saved PC; ordinary
-            // queued waits still follow the stack-depth pruning rule.
+            // queued waits still follow the stack-depth pruning rule. With an
+            // empty stack no helper can return: the game has left the wait for
+            // good, and will wait by itself once it shows the line again.
             .retain(|checkpoint| {
-                (checkpoint.allow_queue && checkpoint.host_interrupt.is_none())
+                (checkpoint.allow_queue
+                    && checkpoint.host_interrupt.is_none()
+                    && !(depth == 0 && checkpoint.stack.is_empty()))
                     || checkpoint.stack.len() < depth
             });
         self.active_queued_wait = None;
