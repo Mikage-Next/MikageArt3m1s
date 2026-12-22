@@ -1,3 +1,5 @@
+> Mikage fork：上游规范原文如下。本 fork 的范围、分支和同步规则见 [MIKAGE.md](MIKAGE.md)。
+
 # 项目工作规范
 
 ## 1. 规范范围

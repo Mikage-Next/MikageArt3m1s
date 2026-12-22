@@ -28,5 +28,5 @@ serde_json = "1.0"
 
 [lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = [
-    'cfg(feature, values("legacy", "gl-backend", "metal-backend", "vulkan-backend", "ffmpeg", "rfvp-engine", "krkr-engine", "siglus-engine"))',
+    'cfg(feature, values("legacy", "gl-backend", "metal-backend", "vulkan-backend", "ffmpeg"))',
 ] }
