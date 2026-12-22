@@ -16,6 +16,10 @@ Kept on purpose: the Vulkan backend (headless runs on Linux), the GL backend (op
 - `Cargo.toml`: dependencies and features of the removed crates are gone. Default features are `metal-backend` and `vulkan-backend`; upstream defaulted to GL and got the native backends through `art3m1s-native-render`.
 - `build.rs`, `src/lib.rs`, `src/ffi/mod.rs`, `src/host/logging.rs`: references to other engines removed.
 
+## Added
+
+- `src/save/openartemis.rs` (GPL-3.0-or-later): reads saves from openArtemis, the engine Mikage used before. `src/runtime/save_io.rs` calls it for numbered saves, `saveg.dat` and `system.dat`, and keeps the old file as `<name>.openartemis` before replacing it.
+
 ## Upstream syncs
 
 Merge `upstream/main` into `mikage`. For modify/delete conflicts in the paths above, `git rm` them again, and check for new files there: they merge without a conflict.

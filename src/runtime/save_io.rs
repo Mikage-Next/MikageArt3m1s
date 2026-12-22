@@ -1,5 +1,6 @@
 use super::CoreRuntime;
 use crate::backend::{TextureData, TextureDesc};
+use crate::save::openartemis;
 use crate::save::read_history::AREAD_FILE;
 use crate::save::system::{
     SAVEG_FILE, SYSTEM_FILE, apply_persistent_variables, persistent_system_snapshot,
@@ -46,6 +47,16 @@ impl CoreRuntime {
         Ok(())
     }
 
+    /// Writes a save, first keeping a copy of an openArtemis file it replaces.
+    fn write_save_file(&self, path: &str, data: &[u8]) -> Result<(), String> {
+        if let Ok(old) = self.resources.read_file(path)
+            && openartemis::is_openartemis_save(&old)
+        {
+            self.resources.write(&format!("{path}.openartemis"), &old)?;
+        }
+        self.resources.write(path, data)
+    }
+
     /// 处理 [save]：触发 onSave 序列化 `sys` 等 Lua 表 → 抽干其 [var] 队列 →
     /// 快照解释器状态 → JSON → 经宿主写回调落盘。
     pub(super) fn handle_save_game(&mut self, file: &str) -> Result<(), String> {
@@ -90,7 +101,7 @@ impl CoreRuntime {
         data = data.with_audio(AudioSnapshot::from_audio(self.audio.as_ref()));
         let json = serde_json::to_string_pretty(&data).map_err(|e| e.to_string())?;
         let path = self.save_path_for(file)?;
-        self.resources.write(&path, json.as_bytes())?;
+        self.write_save_file(&path, json.as_bytes())?;
         crate::core_info!("[runtime] 已保存存档: {}", path);
 
         // `store()`/`saveconv(true)` 已把最新 `sys.saveslot` 写入 `g.system`。
@@ -126,7 +137,7 @@ impl CoreRuntime {
         for (file, map) in [(SAVEG_FILE, &global), (SYSTEM_FILE, &system)] {
             let json = serde_json::to_string_pretty(map).map_err(|e| e.to_string())?;
             let path = self.save_path_for(file)?;
-            self.resources.write(&path, json.as_bytes())?;
+            self.write_save_file(&path, json.as_bytes())?;
             crate::core_info!("[runtime] syssave 已保存 {} ({} 项)", path, map.len());
         }
         // 已读记录随 syssave 落盘（仅在有新增时写，减少 IO）。
@@ -182,8 +193,13 @@ impl CoreRuntime {
                     continue;
                 }
             };
-            let map: HashMap<String, asb_interpreter::Value> = match serde_json::from_slice(&bytes)
-            {
+            let decoded: Result<HashMap<String, asb_interpreter::Value>, String> =
+                if openartemis::is_openartemis_save(&bytes) {
+                    openartemis::decode_variables(&bytes)
+                } else {
+                    serde_json::from_slice(&bytes).map_err(|error| error.to_string())
+                };
+            let map = match decoded {
                 Ok(m) => m,
                 Err(e) => {
                     crate::core_warn!("[runtime] sysload 解析 {} 失败: {}", path, e);
@@ -253,8 +269,11 @@ impl CoreRuntime {
             path,
             bytes.len()
         );
-        let data: crate::save::SaveData =
-            serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
+        let data: crate::save::SaveData = if openartemis::is_openartemis_save(&bytes) {
+            openartemis::decode_save(&bytes)?
+        } else {
+            serde_json::from_slice(&bytes).map_err(|e| e.to_string())?
+        };
         self.gameplay_save_checkpoint = None;
         self.pending_load_resume = None;
         self.pending_message_text = None;

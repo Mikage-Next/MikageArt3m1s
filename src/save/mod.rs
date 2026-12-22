@@ -9,6 +9,8 @@ use serde::{Deserialize, Serialize};
 
 #[cfg(feature = "legacy")]
 mod legacy_audio;
+#[cfg(feature = "legacy")]
+pub(crate) mod openartemis;
 pub(crate) mod read_history;
 pub(crate) mod system;
 
