@@ -73,6 +73,7 @@ struct SessionState {
     damage_visualization: AtomicBool,
     script_debug: ScriptDebugConfig,
     font: Mutex<FontOverride>,
+    fallback_fonts: Mutex<Vec<Arc<[u8]>>>,
 }
 
 /// Host output and configuration belonging to one runtime.
@@ -99,6 +100,7 @@ impl HostSession {
                 damage_visualization: AtomicBool::new(false),
                 script_debug: ScriptDebugConfig::default(),
                 font: Mutex::default(),
+                fallback_fonts: Mutex::default(),
             }),
             legacy: false,
         }
@@ -195,6 +197,16 @@ impl HostSession {
 
     pub fn clear_font_override(&self) {
         self.font_slot().lock().unwrap().bytes = None;
+    }
+
+    /// Fonts for projects loaded afterwards: the first stands in for a missing
+    /// game font, and all of them supply glyphs the current font lacks.
+    pub fn set_fallback_fonts(&self, fonts: Vec<Arc<[u8]>>) {
+        *self.state.fallback_fonts.lock().unwrap() = fonts;
+    }
+
+    pub(crate) fn fallback_fonts(&self) -> Vec<Arc<[u8]>> {
+        self.state.fallback_fonts.lock().unwrap().clone()
     }
 
     pub(crate) fn font_override(&self) -> Option<(u64, Arc<[u8]>)> {

@@ -13,9 +13,6 @@ use ffmpeg::software::{resampling, scaling};
 use ffmpeg::{ChannelLayout, Error, Packet, Rational};
 use ffmpeg_next as ffmpeg;
 use std::ffi::{CStr, c_int, c_void};
-use std::fs::File;
-use std::io::{BufWriter, Seek, SeekFrom, Write};
-use std::path::Path;
 use std::ptr;
 use std::sync::{Arc, Once};
 use std::time::Duration;
@@ -889,172 +886,143 @@ impl LegacyHostAudioDecoder {
     }
 }
 
-/// Decodes the best audio stream from `source` into a canonical stereo PCM WAV.
-///
-/// Returning `Ok(false)` means the media contains no decodable audio stream.
-/// The caller owns the output path and is responsible for deleting it.
-pub fn decode_audio_to_wav(source: Arc<dyn MediaSource>, output: &Path) -> Result<bool, String> {
-    initialize();
-    let source_box = Box::new(Arc::clone(&source));
-    let mut io_state = Box::new(SourceIoState { source, offset: 0 });
-    let io_pointer = (&mut *io_state as *mut SourceIoState).cast::<c_void>();
-    let avio_buffer = unsafe { ffmpeg::ffi::av_malloc(AVIO_BUFFER_SIZE) }.cast::<u8>();
-    if avio_buffer.is_null() {
-        return Err("unable to allocate audio AVIO buffer".to_string());
-    }
-    let avio = unsafe {
-        ffmpeg::ffi::avio_alloc_context(
-            avio_buffer,
-            AVIO_BUFFER_SIZE as c_int,
-            0,
-            io_pointer,
-            Some(read_packet),
-            None,
-            Some(seek_packet),
-        )
-    };
-    if avio.is_null() {
-        unsafe { ffmpeg::ffi::av_free(avio_buffer.cast()) };
-        return Err("unable to allocate audio AVIO context".to_string());
-    }
-    let avio_owner = OwnedAvio(avio);
-    let mut format = unsafe { ffmpeg::ffi::avformat_alloc_context() };
-    if format.is_null() {
-        return Err("unable to allocate audio format context".to_string());
-    }
-    unsafe {
-        (*format).pb = avio;
-        (*format).flags |= ffmpeg::ffi::AVFMT_FLAG_CUSTOM_IO;
-    }
-    let open_result = unsafe {
-        ffmpeg::ffi::avformat_open_input(&mut format, ptr::null(), ptr::null_mut(), ptr::null_mut())
-    };
-    if open_result < 0 {
-        return Err(Error::from(open_result).to_string());
-    }
-    let stream_info_result =
-        unsafe { ffmpeg::ffi::avformat_find_stream_info(format, ptr::null_mut()) };
-    if stream_info_result < 0 {
-        unsafe { ffmpeg::ffi::avformat_close_input(&mut format) };
-        return Err(Error::from(stream_info_result).to_string());
+/// Streams the best audio stream of a source as 48 kHz stereo `f32`.
+pub struct PcmDecoder {
+    source: SourceInput,
+    decoder: ffmpeg::decoder::Audio,
+    stream_index: usize,
+    resampler: Option<resampling::Context>,
+    media: Arc<dyn MediaSource>,
+    eof: bool,
+    done: bool,
+}
+
+impl PcmDecoder {
+    pub const RATE: u32 = 48_000;
+    const FORMAT: format::Sample = format::Sample::F32(format::sample::Type::Packed);
+
+    /// `Ok(None)` when the media has no audio stream.
+    pub fn open(media: Arc<dyn MediaSource>) -> Result<Option<Self>, String> {
+        let source = SourceInput::open(Arc::clone(&media), Demux::Auto)?;
+        let Some(stream) = source.input.streams().best(Type::Audio) else {
+            return Ok(None);
+        };
+        let stream_index = stream.index();
+        let decoder = ffmpeg::codec::context::Context::from_parameters(stream.parameters())
+            .and_then(|context| context.decoder().audio())
+            .map_err(|error| error.to_string())?;
+        Ok(Some(Self {
+            source,
+            decoder,
+            stream_index,
+            resampler: None,
+            media,
+            eof: false,
+            done: false,
+        }))
     }
 
-    let mut input = unsafe { format::context::Input::wrap(format) };
-    let Some(stream) = input.streams().best(Type::Audio) else {
-        return Ok(false);
-    };
-    let stream_index = stream.index();
-    let decoder_context = ffmpeg::codec::context::Context::from_parameters(stream.parameters())
-        .map_err(|error| error.to_string())?;
-    let mut decoder = decoder_context
-        .decoder()
-        .audio()
-        .map_err(|error| error.to_string())?;
-    let output_sample_rate = 48_000;
-    let output_format = format::Sample::I16(format::sample::Type::Packed);
-    let output_layout = ChannelLayout::STEREO;
-    let mut resampler: Option<resampling::Context> = None;
-    let mut eof = false;
+    /// Back to the first sample. Reopening gives the same samples every time,
+    /// which a container seek with its preroll does not promise.
+    pub fn seek_start(&mut self) -> Result<(), String> {
+        *self = Self::open(Arc::clone(&self.media))?.ok_or("audio stream disappeared")?;
+        Ok(())
+    }
 
-    let file = File::create(output).map_err(|error| error.to_string())?;
-    let mut writer = BufWriter::new(file);
-    writer
-        .write_all(&[0u8; 44])
-        .map_err(|error| error.to_string())?;
-    let mut data_len = 0u64;
-
-    loop {
-        let mut frame = ffmpeg::frame::Audio::empty();
-        match decoder.receive_frame(&mut frame) {
-            Ok(()) => {
-                let input_layout =
-                    normalized_audio_layout(frame.channel_layout(), frame.channels());
-                if frame.channel_layout() != input_layout {
-                    frame.set_channel_layout(input_layout);
+    /// Appends the next interleaved samples; `false` at the end of the stream.
+    pub fn read(&mut self, output: &mut Vec<f32>) -> Result<bool, String> {
+        while !self.done {
+            let mut frame = ffmpeg::frame::Audio::empty();
+            match self.decoder.receive_frame(&mut frame) {
+                Ok(()) => {
+                    self.resample(frame, output)?;
+                    return Ok(true);
                 }
-                let input_rate = frame.rate().max(1);
-                let needs_resampler = resampler.as_ref().is_none_or(|resampler| {
-                    resampler.input().format != frame.format()
-                        || resampler.input().channel_layout != input_layout
-                        || resampler.input().rate != input_rate
-                });
-                if needs_resampler {
-                    resampler = Some(
-                        resampling::Context::get(
-                            frame.format(),
-                            input_layout,
-                            input_rate,
-                            output_format,
-                            output_layout,
-                            output_sample_rate,
-                        )
-                        .map_err(|error| format!("audio resampler create failed: {error}"))?,
-                    );
+                Err(Error::Eof) => break,
+                Err(Error::Other { errno }) if errno == libc::EAGAIN => {
+                    if self.eof {
+                        break;
+                    }
+                    let mut packet = Packet::empty();
+                    match packet.read(&mut self.source.input) {
+                        Ok(()) if packet.stream() != self.stream_index => continue,
+                        Ok(()) => self
+                            .decoder
+                            .send_packet(&packet)
+                            .map_err(|error| error.to_string())?,
+                        Err(Error::Eof) => {
+                            self.eof = true;
+                            self.decoder.send_eof().map_err(|error| error.to_string())?;
+                        }
+                        Err(error) => return Err(error.to_string()),
+                    }
                 }
-                let output_capacity = ((frame.samples() as u64)
-                    .saturating_mul(u64::from(output_sample_rate))
-                    / u64::from(input_rate))
-                .saturating_add(256)
-                .min(usize::MAX as u64) as usize;
-                let mut converted =
-                    ffmpeg::frame::Audio::new(output_format, output_capacity, output_layout);
-                resampler
-                    .as_mut()
-                    .ok_or_else(|| "audio resampler is unavailable".to_string())?
-                    .run(&frame, &mut converted)
-                    .map_err(|error| format!("audio resampler run failed: {error}"))?;
-                let samples = converted.plane::<i16>(0);
-                for sample in samples {
-                    writer
-                        .write_all(&sample.to_le_bytes())
-                        .map_err(|error| error.to_string())?;
-                }
-                data_len = data_len.saturating_add((samples.len() * 2) as u64);
+                Err(error) => return Err(error.to_string()),
             }
-            Err(Error::Eof) => break,
-            Err(Error::Other { errno }) if errno == libc::EAGAIN => {
-                if eof {
+        }
+        if !std::mem::replace(&mut self.done, true)
+            && let Some(resampler) = self.resampler.as_mut()
+        {
+            while resampler.delay().is_some() {
+                let mut tail = ffmpeg::frame::Audio::new(Self::FORMAT, 4096, ChannelLayout::STEREO);
+                resampler
+                    .flush(&mut tail)
+                    .map_err(|error| error.to_string())?;
+                if tail.samples() == 0 {
                     break;
                 }
-                let mut packet = Packet::empty();
-                match packet.read(&mut input) {
-                    Ok(()) if packet.stream() != stream_index => continue,
-                    Ok(()) => decoder
-                        .send_packet(&packet)
-                        .map_err(|error| error.to_string())?,
-                    Err(Error::Eof) => {
-                        eof = true;
-                        decoder.send_eof().map_err(|error| error.to_string())?;
-                    }
-                    Err(error) => return Err(error.to_string()),
-                }
+                append_stereo(&tail, output);
             }
-            Err(error) => return Err(error.to_string()),
         }
+        Ok(false)
     }
 
-    if data_len == 0 {
-        drop(writer);
-        let _ = std::fs::remove_file(output);
-        return Ok(false);
+    fn resample(
+        &mut self,
+        mut input: ffmpeg::frame::Audio,
+        output: &mut Vec<f32>,
+    ) -> Result<(), String> {
+        let rate = input.rate().max(1);
+        let layout = normalized_audio_layout(input.channel_layout(), input.channels());
+        input.set_channel_layout(layout);
+        if self.resampler.as_ref().is_none_or(|resampler| {
+            let previous = resampler.input();
+            previous.format != input.format()
+                || previous.channel_layout != layout
+                || previous.rate != rate
+        }) {
+            self.resampler = Some(
+                resampling::Context::get(
+                    input.format(),
+                    layout,
+                    rate,
+                    Self::FORMAT,
+                    ChannelLayout::STEREO,
+                    Self::RATE,
+                )
+                .map_err(|error| error.to_string())?,
+            );
+        }
+        let capacity =
+            (input.samples() as u64 * u64::from(Self::RATE)).div_ceil(rate.into()) as usize + 256;
+        let mut converted =
+            ffmpeg::frame::Audio::new(Self::FORMAT, capacity, ChannelLayout::STEREO);
+        self.resampler
+            .as_mut()
+            .ok_or("audio resampler is unavailable")?
+            .run(&input, &mut converted)
+            .map_err(|error| error.to_string())?;
+        append_stereo(&converted, output);
+        Ok(())
     }
-    if data_len > u32::MAX as u64 - 36 {
-        return Err("decoded audio is too large for a WAV file".to_string());
+}
+
+fn append_stereo(frame: &ffmpeg::frame::Audio, output: &mut Vec<f32>) {
+    if frame.samples() > 0 {
+        for &(left, right) in frame.plane::<(f32, f32)>(0) {
+            output.extend([left, right]);
+        }
     }
-    writer
-        .seek(SeekFrom::Start(0))
-        .map_err(|error| error.to_string())?;
-    write_wav_header(
-        &mut writer,
-        data_len as u32,
-        output_sample_rate,
-        output_layout.channels() as u16,
-    )?;
-    writer.flush().map_err(|error| error.to_string())?;
-    drop(input);
-    drop(avio_owner);
-    drop((source_box, io_state));
-    Ok(true)
 }
 
 fn normalized_audio_layout(layout: ChannelLayout, channels: u16) -> ChannelLayout {
@@ -1066,35 +1034,6 @@ fn normalized_audio_layout(layout: ChannelLayout, channels: u16) -> ChannelLayou
         1 => ChannelLayout::MONO,
         channels => ChannelLayout::default(i32::from(channels)),
     }
-}
-
-fn write_wav_header(
-    writer: &mut BufWriter<File>,
-    data_len: u32,
-    sample_rate: u32,
-    channels: u16,
-) -> Result<(), String> {
-    let byte_rate = sample_rate
-        .checked_mul(u32::from(channels))
-        .and_then(|value| value.checked_mul(2))
-        .ok_or_else(|| "WAV byte rate overflow".to_string())?;
-    let block_align = channels
-        .checked_mul(2)
-        .ok_or_else(|| "WAV block align overflow".to_string())?;
-    writer
-        .write_all(b"RIFF")
-        .and_then(|_| writer.write_all(&(36 + data_len).to_le_bytes()))
-        .and_then(|_| writer.write_all(b"WAVEfmt "))
-        .and_then(|_| writer.write_all(&16u32.to_le_bytes()))
-        .and_then(|_| writer.write_all(&1u16.to_le_bytes()))
-        .and_then(|_| writer.write_all(&channels.to_le_bytes()))
-        .and_then(|_| writer.write_all(&sample_rate.to_le_bytes()))
-        .and_then(|_| writer.write_all(&byte_rate.to_le_bytes()))
-        .and_then(|_| writer.write_all(&block_align.to_le_bytes()))
-        .and_then(|_| writer.write_all(&16u16.to_le_bytes()))
-        .and_then(|_| writer.write_all(b"data"))
-        .and_then(|_| writer.write_all(&data_len.to_le_bytes()))
-        .map_err(|error| error.to_string())
 }
 
 #[cfg(test)]

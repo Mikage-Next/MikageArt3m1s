@@ -232,6 +232,7 @@ impl CoreRuntime {
 
     fn load_default_font(&mut self) {
         let mut text = GlyphTextRenderer::new();
+        text.set_fallback_fonts(&self.host.fallback_fonts());
         let mut errors = Vec::new();
         for candidate in std::iter::once(Self::DEFAULT_FONT_PATH.to_string()).chain(
             crate::text::font_fallback_candidates(Self::DEFAULT_FONT_PATH),
@@ -259,6 +260,9 @@ impl CoreRuntime {
                 "[CoreRuntime] 默认字体不可用，等待脚本指定字体: {}",
                 errors.join("; ")
             );
+        }
+        if self.loaded_font_face.is_none() {
+            text.select_fallback_primary();
         }
         self.set_text_renderer(Box::new(text));
         // 覆盖字体在项目加载前就可能已安装；渲染器是新建的，缓存为空，

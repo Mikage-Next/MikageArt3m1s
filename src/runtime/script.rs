@@ -224,6 +224,11 @@ impl CoreRuntime {
         }
         let trans_resume =
             is_trans_wait && !RenderPipeline::new(&self.compositor).is_transition_in_progress();
+        // A [video] on a script line has to be stepped over, or it plays again.
+        if video_resume && matches!(&reason, WaitReason::Stop { reason: Some(r) } if r == "video") {
+            self.advance_wait_line();
+            return;
+        }
         if video_resume || trans_resume {
             self.wait_reason = None;
             self.interpreter.release_queued_wait();

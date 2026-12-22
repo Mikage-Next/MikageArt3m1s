@@ -702,6 +702,9 @@ impl CoreRuntime {
             }
         }
         crate::core_warn!("[text] 脚本字体加载失败 {face}: {}", errors.join("; "));
+        if renderer.select_fallback_font() {
+            self.loaded_font_face = Some(face.to_string());
+        }
     }
 }
 

@@ -54,6 +54,7 @@ pub enum HostMediaCommandKind {
     VideoPlay,
     VideoStopAll,
     VideoAudioPlay,
+    VideoAudioStop,
 }
 
 impl HostMediaCommandKind {
@@ -74,6 +75,7 @@ impl HostMediaCommandKind {
             Self::VideoPlay => "video_play",
             Self::VideoStopAll => "video_stop_all",
             Self::VideoAudioPlay => "video_audio_play",
+            Self::VideoAudioStop => "video_audio_stop",
         }
     }
 }
@@ -193,9 +195,15 @@ pub struct VideoPlay<'a> {
 #[derive(Debug, Serialize)]
 pub struct VideoAudioPlay<'a> {
     pub id: Option<&'a str>,
-    pub path: &'a str,
+    /// The movie's resource path; the Host decodes its soundtrack.
+    pub file: &'a str,
     #[serde(rename = "loop")]
     pub loop_play: bool,
+}
+
+#[derive(Debug, Serialize)]
+pub struct VideoAudioStop<'a> {
+    pub id: Option<&'a str>,
 }
 
 #[cfg(test)]

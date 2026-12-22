@@ -13,6 +13,8 @@ use ab_glyph::{Font, FontArc, PxScale, PxScaleFont, ScaleFont};
 use glam::{Affine2, Vec2};
 use std::collections::HashMap;
 
+mod fallback;
+
 const ATLAS_SZ: u32 = 1024;
 /// 文本 atlas 的保留纹理名。runtime 的纹理保活名单也引用它，防止被 retain 驱逐。
 pub const ATLAS_NAME: &str = ":text/atlas";
@@ -93,6 +95,7 @@ pub struct GlyphTextRenderer {
     font_generation: u64,
     next_font_generation: u64,
     fonts: HashMap<String, (FontArc, u64)>,
+    fallbacks: Vec<(FontArc, u64)>,
     atlases: Vec<Atlas>,
     atlas_limit: usize,
     raster_scale: u32,
@@ -411,6 +414,7 @@ impl GlyphTextRenderer {
             font_generation: 0,
             next_font_generation: 0,
             fonts: HashMap::new(),
+            fallbacks: Vec::new(),
             atlases: vec![Atlas::new(0)],
             atlas_limit,
             raster_scale,
@@ -461,7 +465,10 @@ impl GlyphTextRenderer {
     /// 正文与注音共用该路径（注音按 rubysize 光栅化）。
     /// 未加载字体或字体不含该字形时返回 None。
     fn rasterize_glyph(&mut self, c: char, sz: f32) -> Option<GlyphInfo> {
-        let sf = scaled(&self.font, PxScale::from(sz))?;
+        // Glyphs from a fallback font sit on the current font's baseline.
+        let ascent = scaled(&self.font, PxScale::from(sz))?.ascent();
+        let (font, generation) = self.font_for(c)?;
+        let sf = font.as_scaled(PxScale::from(sz));
         let glyph_id = sf.glyph_id(c);
         let advance_x = sf.h_advance(glyph_id);
         let Some(q) = sf.outline_glyph(glyph_id.with_scale(sz)) else {
@@ -490,9 +497,9 @@ impl GlyphTextRenderer {
         let b = q.px_bounds();
         let w = b.width().ceil() as u32;
         let h = b.height().ceil() as u32;
-        let offset_y = sf.ascent() + b.min.y;
+        let offset_y = ascent + b.min.y;
         let (page, ax, ay, aw, ah) = if w > 0 && h > 0 && w < ATLAS_SZ && h < ATLAS_SZ {
-            let key = (self.font_generation, glyph_id.0, sz.to_bits());
+            let key = (generation, glyph_id.0, sz.to_bits());
             if let Some(cached) = self.cache.get(&key).copied() {
                 cached
             } else {
@@ -594,6 +601,10 @@ impl TextRenderer for GlyphTextRenderer {
         self.font = Some(font.clone());
         self.font_generation = *generation;
         true
+    }
+
+    fn select_fallback_font(&mut self) -> bool {
+        self.select_fallback_primary()
     }
 
     fn set_named_font_bytes(&mut self, face: &str, bytes: Vec<u8>) -> Result<(), String> {

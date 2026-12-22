@@ -250,6 +250,7 @@ impl HostResources {
             .as_mut()
             .ok_or_else(|| "file host is not mounted".to_string())?;
         let target = save_path(files, path).ok_or_else(|| format!("invalid save path: {path}"))?;
+        let target = find_save(files, path).unwrap_or(target);
         if target.exists() {
             fs::remove_file(&target)
                 .map_err(|error| format!("delete {}: {error}", target.display()))?;
@@ -369,6 +370,30 @@ fn sidecar_path(files: &HostFiles, path: &str) -> Option<PathBuf> {
     Some(root.join(normalize_save_path(path)?))
 }
 
+/// The save file for `path`, matching each component regardless of case when
+/// the exact path is missing.
+fn find_save(files: &HostFiles, path: &str) -> Option<PathBuf> {
+    let exact = save_path(files, path)?;
+    if exact.is_file() {
+        return Some(exact);
+    }
+    let mut found = files.save_dir.clone()?;
+    for part in normalize_save_path(path)?.iter() {
+        let part = part.to_str()?;
+        found = fs::read_dir(&found)
+            .ok()?
+            .flatten()
+            .find(|entry| {
+                entry
+                    .file_name()
+                    .to_str()
+                    .is_some_and(|name| name.eq_ignore_ascii_case(part))
+            })?
+            .path();
+    }
+    found.is_file().then_some(found)
+}
+
 fn encoding_for(name: &str) -> &'static Encoding {
     match name.trim().to_ascii_lowercase().as_str() {
         "shift_jis" | "shift-jis" | "sjis" => SHIFT_JIS,
@@ -475,10 +500,17 @@ fn mount_pfs_files(path: &Path, encoding: &str) -> Result<HostFiles, String> {
 
     let encoding = encoding_for(encoding);
     let mut files = empty_files();
-    // Some games keep videos and other large assets beside the PFS instead
-    // of inside it. Keep the parent directory as a lazy fallback after the
-    // archive index rather than recursively indexing the whole volume.
+    // Loose files beside the archives (movies, patches) win over archive
+    // entries whatever their case.
     files.directory = Some(parent.to_path_buf());
+    files.index = index_directory(parent).unwrap_or_else(|error| {
+        crate::core_warn!("loose files not indexed: {error}");
+        HashMap::new()
+    });
+    files.index.retain(|key, _| {
+        let name = key.rsplit('/').next().unwrap_or(key);
+        !name.starts_with("._") && !is_archive_candidate(name)
+    });
     let requested = path.to_path_buf();
     let requested_is_utf8 = encoding == UTF_8;
     for candidate in candidates {
@@ -566,9 +598,7 @@ fn read_source(
 
 fn query_size_with(files: &HostFiles, path: &str) -> Option<u64> {
     let key = normalize_lookup(path)?;
-    if let Some(save) = save_path(files, path)
-        && save.is_file()
-    {
+    if let Some(save) = find_save(files, path) {
         return save.metadata().ok().map(|metadata| metadata.len());
     }
     if let Some(bytes) = files.overrides.get(&key) {
@@ -593,9 +623,7 @@ fn read_range_with(
     let Some(key) = normalize_lookup(path) else {
         return Err(format!("invalid resource path: {path}"));
     };
-    if let Some(save) = save_path(files, path)
-        && save.is_file()
-    {
+    if let Some(save) = find_save(files, path) {
         let mut file =
             File::open(&save).map_err(|error| format!("open {}: {error}", save.display()))?;
         file.seek(SeekFrom::Start(offset))
@@ -814,6 +842,35 @@ mod tests {
             out.extend_from_slice(data);
         }
         out
+    }
+
+    #[test]
+    fn loose_files_and_saves_are_found_whatever_their_case() {
+        let root = std::env::temp_dir().join(format!("art3m1s-host-case-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join("Movie")).unwrap();
+        fs::write(root.join("Movie/OP.mp4"), b"loose").unwrap();
+        fs::write(
+            root.join("game.pfs"),
+            build_pf6(&[(b"movie\\op.mp4", b"packed"), (b"a.txt", b"a")]),
+        )
+        .unwrap();
+        let resources = HostResources::new();
+        resources
+            .mount_pfs(&root.join("game.pfs"), "utf-8")
+            .unwrap();
+        assert_eq!(resources.read_file("movie\\op.mp4").unwrap(), b"loose");
+        assert_eq!(resources.read_file("a.txt").unwrap(), b"a");
+
+        let save = root.join("save");
+        resources.set_save_dir(Some(&save)).unwrap();
+        fs::create_dir_all(save.join("SaveData")).unwrap();
+        fs::write(save.join("SaveData/Slot.dat"), b"saved").unwrap();
+        assert_eq!(resources.read_file("savedata/slot.dat").unwrap(), b"saved");
+        resources.delete("savedata/slot.dat").unwrap();
+        assert!(resources.read_file("savedata/slot.dat").is_err());
+
+        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]

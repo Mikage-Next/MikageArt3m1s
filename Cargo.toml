@@ -7,6 +7,12 @@ edition = "2024"
 [lib]
 crate-type = ["rlib", "cdylib"]
 
+[workspace]
+members = ["crates/mikage-artemis", "crates/art3m1s-media"]
+# The other crates stay plain path dependencies (the v2 core build is its own
+# package); the two here are members so `-p` can build and test them.
+exclude = ["crates"]
+
 [dependencies]
 asb-interpreter = { path = "crates/asb-interpreter", default-features = false }
 art3m1s-emote = { path = "crates/art3m1s-emote", default-features = false }

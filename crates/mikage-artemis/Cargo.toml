@@ -1,0 +1,25 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+[package]
+name = "mikage-artemis"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+publish = false
+description = "C interface for app hosts (iOS): runs an Artemis game into a Metal layer. Header: include/mikage_artemis.h"
+
+[lib]
+name = "mikage_artemis"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+art3m1s-media = { path = "../art3m1s-media", features = ["ffmpeg"] }
+ab_glyph = "0.2"
+rtrb = "0.3"
+serde_json = "1.0"
+image = { version = "0.25", default-features = false, features = ["png"] }
+
+[target.'cfg(target_vendor = "apple")'.dependencies]
+art3m1s-core = { path = "../..", default-features = false, features = ["ffmpeg", "metal-backend"] }
+
+[target.'cfg(not(target_vendor = "apple"))'.dependencies]
+art3m1s-core = { path = "../..", default-features = false, features = ["ffmpeg", "vulkan-backend"] }

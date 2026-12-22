@@ -1043,6 +1043,11 @@ pub trait TextRenderer {
         self.set_font_bytes(bytes)
     }
 
+    /// Switch to the Host's first fallback font; false when there is none.
+    fn select_fallback_font(&mut self) -> bool {
+        false
+    }
+
     /// 当前消息层的逻辑字体文件，用于消息层/字体栈恢复后同步光栅化字体。
     fn active_font_face(&self) -> Option<&str>;
 

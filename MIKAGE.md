@@ -15,9 +15,14 @@ Kept on purpose: the Vulkan backend (headless runs on Linux), the GL backend (op
 
 - `Cargo.toml`: dependencies and features of the removed crates are gone. Default features are `metal-backend` and `vulkan-backend`; upstream defaulted to GL and got the native backends through `art3m1s-native-render`.
 - `build.rs`, `src/lib.rs`, `src/ffi/mod.rs`, `src/host/logging.rs`: references to other engines removed.
+- Movie soundtracks: `video_audio_play` carries the movie's resource path (`file`) at once and `video_audio_stop` ends it; the Host decodes. Upstream decoded to a temporary WAV first (`decode_audio_to_wav`, removed; `PcmDecoder` streams).
+- `src/host/files.rs`: loose files and saves are found whatever their case.
+- `src/runtime/script.rs`: a finished `[video]` on a script line is stepped over; it played again before.
 
 ## Added
 
+- `crates/mikage-artemis` (GPL-3.0-or-later): the C interface the app uses, with its own mixer and a headless runner (`mikage-artemis-run`). It makes the root package a Cargo workspace.
+- `src/runtime/host_controls.rs`, `src/text/glyph/fallback.rs` (GPL-3.0-or-later): what that host needs from the core: the game's controls and menu buttons, and fallback fonts.
 - `src/save/openartemis.rs` (GPL-3.0-or-later): reads saves from openArtemis, the engine Mikage used before. `src/runtime/save_io.rs` calls it for numbered saves, `saveg.dat` and `system.dat`, and keeps the old file as `<name>.openartemis` before replacing it.
 
 ## Upstream syncs

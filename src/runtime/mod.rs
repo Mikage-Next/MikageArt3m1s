@@ -23,6 +23,7 @@ mod control;
 mod dialog;
 pub(crate) mod emote;
 mod events;
+mod host_controls;
 mod input;
 mod layer_info;
 use crate::magic_path;

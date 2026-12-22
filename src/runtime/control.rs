@@ -32,10 +32,10 @@ pub(super) struct PendingHttp {
 
 #[derive(Debug, Clone)]
 pub(super) struct RuntimeControlState {
-    skip_allowed: bool,
+    pub(super) skip_allowed: bool,
     skip_unread: bool,
     skip_active: bool,
-    automode_allowed: bool,
+    pub(super) automode_allowed: bool,
     automode_active: bool,
     automode_layer: Option<String>,
     /// 左键单击是否停止自动模式（默认 true）
@@ -175,7 +175,7 @@ impl RuntimeControlState {
         self.skip_allowed && self.control_skip_active
     }
 
-    fn command_skip_effective(&self) -> bool {
+    pub(super) fn command_skip_effective(&self) -> bool {
         self.skip_allowed && self.skip_active
     }
 
