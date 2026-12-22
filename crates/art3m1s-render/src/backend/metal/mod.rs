@@ -1692,8 +1692,12 @@ impl TextureProvider for MetalBackend {
         if let Some(&id) = self.names.get(&name) {
             return self.textures.get(&id).map(|texture| (id, texture.info));
         }
-        let (width, height, mut foreground) = self.pixels_of(file)?;
-        let (mask_width, mask_height, mask_pixels) = self.pixels_of(mask)?;
+        let (Some((width, height, mut foreground)), Some((mask_width, mask_height, mask_pixels))) =
+            (self.pixels_of(file), self.pixels_of(mask))
+        else {
+            // As the GL backend: without a usable mask the picture stays whole.
+            return self.resolve(file);
+        };
         if width != mask_width || height != mask_height {
             return self.resolve(file);
         }

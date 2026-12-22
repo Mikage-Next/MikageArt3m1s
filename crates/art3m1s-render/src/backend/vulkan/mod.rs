@@ -1733,8 +1733,10 @@ impl TextureProvider for VulkanBackend {
         if let Some(&id) = self.names.get(&n) {
             return self.textures.get(&id).map(|t| (id, t.info));
         }
-        let (w, h, mut f) = self.pixels_of(file)?;
-        let (mw, mh, m) = self.pixels_of(mask)?;
+        let (Some((w, h, mut f)), Some((mw, mh, m))) = (self.pixels_of(file), self.pixels_of(mask))
+        else {
+            return self.resolve(file);
+        };
         if (w, h) != (mw, mh) {
             return self.resolve(file);
         }
