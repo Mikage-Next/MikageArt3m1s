@@ -8,8 +8,9 @@
 use crate::compositor::props::LayerProps;
 use crate::compositor::scene::Scene;
 use crate::render_pipeline::draw::{
-    BlendMode, ClipRect, ColorFilter, DrawCommand, DrawList, LayerCommandKind, LayerDrawSource,
-    LayerShaderGroupKind, ShaderEffect, ShaderGroup, ShaderGroupKey, TextureProvider,
+    BlendMode, ClipRect, ColorFilter, DrawCommand, DrawList, LayerCommandKind, LayerContent,
+    LayerContentSource, LayerDrawSource, LayerShaderGroupKind, ShaderEffect, ShaderGroup,
+    ShaderGroupKey, TextureProvider,
 };
 use glam::{Affine2, Vec2};
 use std::collections::BTreeMap;
@@ -40,7 +41,7 @@ pub fn build_frame_with_content(
     scene: &Scene,
     now_ms: u64,
     provider: &mut dyn TextureProvider,
-    content_for: Option<&mut LayerDrawSource<'_>>,
+    content_for: Option<&mut LayerContentSource<'_>>,
     text_for: Option<&mut LayerDrawSource<'_>>,
     file_overrides: Option<&std::collections::HashMap<String, String>>,
 ) -> DrawList {
@@ -85,7 +86,7 @@ fn visit(
     inherited_shader: Option<ShaderEffect>,
     provider: &mut dyn TextureProvider,
     frame: &mut DrawList,
-    content_for: &mut Option<&mut LayerDrawSource<'_>>,
+    content_for: &mut Option<&mut LayerContentSource<'_>>,
     text_for: &mut Option<&mut LayerDrawSource<'_>>,
     file_overrides: Option<&std::collections::HashMap<String, String>>,
 ) {
@@ -180,7 +181,6 @@ fn visit(
                 clip_bounds,
                 shader: command_shader.clone(),
                 mesh: None,
-                stencil: None,
                 native_emote: None,
             },
         );
@@ -220,7 +220,6 @@ fn visit(
                 clip_bounds,
                 shader: command_shader.clone(),
                 mesh: None,
-                stencil: None,
                 native_emote: None,
             },
         );
@@ -229,16 +228,25 @@ fn visit(
     // Host-owned layer content is local to this scene node and therefore
     // belongs before its child layers.
     if let Some(content) = content_for.as_deref_mut() {
-        for (ordinal, mut cmd) in content(id).into_iter().enumerate() {
-            cmd.transform = world * cmd.transform;
-            cmd.opacity *= opacity;
-            let content_clip = cmd.clip_bounds.map(|bounds| transform_rect(world, bounds));
-            cmd.clip_bounds = intersect_clip_bounds(content_clip, clip_bounds);
-            if cmd.shader.is_none() {
-                cmd.shader = command_shader.clone();
-            }
-            frame.push_layer(id, LayerCommandKind::Content, ordinal, cmd);
-        }
+        let color = if intermediate_render {
+            ColorFilter::default()
+        } else {
+            color_filter(&props)
+        };
+        let blend = if intermediate_render {
+            0.0
+        } else {
+            group_blend_uniform(&props)
+        };
+        push_content(
+            frame,
+            id,
+            content(id),
+            world,
+            clip_bounds,
+            command_shader.clone(),
+            composite_uniforms(opacity, &color, false, blend),
+        );
     }
 
     // 按 Artemis 图层顺序遍历子图层（数字优先，数字按值，字符串按字典序）。
@@ -290,23 +298,12 @@ fn visit(
         let end = frame.len();
         if end > group_start {
             let color = color_filter(&props);
-            let uniforms = BTreeMap::from([
-                ("alpha".to_string(), vec![props.opacity()]),
-                ("colorMultiply".to_string(), color.multiply.to_vec()),
-                (
-                    "grayscale".to_string(),
-                    vec![if color.grayscale { 1.0 } else { 0.0 }],
-                ),
-                (
-                    "negative".to_string(),
-                    vec![if color.negative { 1.0 } else { 0.0 }],
-                ),
-                (
-                    "opaque".to_string(),
-                    vec![if intermediate_mode == 2 { 1.0 } else { 0.0 }],
-                ),
-                ("blendMode".to_string(), vec![group_blend_uniform(&props)]),
-            ]);
+            let uniforms = composite_uniforms(
+                props.opacity(),
+                &color,
+                intermediate_mode == 2,
+                group_blend_uniform(&props),
+            );
             let mask_texture = props
                 .custom
                 .get("intermediate_render_mask")
@@ -329,6 +326,99 @@ fn visit(
             });
         }
     }
+}
+
+/// The uniforms of [`GROUP_COMPOSITE_SHADER`].
+///
+/// [`GROUP_COMPOSITE_SHADER`]: crate::render_pipeline::shader::GROUP_COMPOSITE_SHADER
+fn composite_uniforms(
+    opacity: f32,
+    color: &ColorFilter,
+    opaque: bool,
+    blend: f32,
+) -> BTreeMap<String, Vec<f32>> {
+    let flag = |on: bool| vec![f32::from(u8::from(on))];
+    BTreeMap::from([
+        ("alpha".to_string(), vec![opacity]),
+        ("colorMultiply".to_string(), color.multiply.to_vec()),
+        ("grayscale".to_string(), flag(color.grayscale)),
+        ("negative".to_string(), flag(color.negative)),
+        ("opaque".to_string(), flag(opaque)),
+        ("blendMode".to_string(), vec![blend]),
+    ])
+}
+
+/// Adds what the host draws into a layer, as one group: overlapping parts must
+/// not show through each other when the layer fades.
+fn push_content(
+    frame: &mut DrawList,
+    id: &str,
+    content: LayerContent,
+    world: Affine2,
+    clip_bounds: Option<[f32; 4]>,
+    shader: Option<ShaderEffect>,
+    composite: BTreeMap<String, Vec<f32>>,
+) {
+    if content.commands.is_empty() {
+        return;
+    }
+    let place = |mut command: DrawCommand| {
+        command.transform = world * command.transform;
+        let own = command
+            .clip_bounds
+            .map(|bounds| transform_rect(world, bounds));
+        command.clip_bounds = intersect_clip_bounds(own, clip_bounds);
+        command
+    };
+    let start = frame.len();
+    let mask_start = frame.mask_commands.len();
+    for (ordinal, command) in content.commands.into_iter().enumerate() {
+        frame.push_layer(id, LayerCommandKind::Content, ordinal, place(command));
+    }
+    let masks = content.mask_commands.into_iter().map(place);
+    frame.mask_commands.extend(masks);
+    let bounds = frame.commands[start].clip_bounds;
+    for (step, group) in content.groups.into_iter().enumerate() {
+        frame.push_shader_group(ShaderGroup {
+            key: Some(ShaderGroupKey::Content {
+                layer_id: id.to_owned(),
+                step: step.try_into().unwrap_or(u32::MAX),
+            }),
+            start: start + group.commands.start,
+            end: start + group.commands.end,
+            effect: group.effect,
+            clip_bounds: bounds,
+            mask_range: group
+                .masks
+                .map(|masks| [mask_start + masks.start, mask_start + masks.end]),
+        });
+    }
+    let whole = |kind, effect| ShaderGroup {
+        key: Some(ShaderGroupKey::Layer {
+            layer_id: id.to_owned(),
+            kind,
+        }),
+        start,
+        end: frame.len(),
+        effect,
+        clip_bounds: bounds,
+        mask_range: None,
+    };
+    let mut groups = Vec::new();
+    // The layer's own shader works on the whole picture.
+    if let Some(shader) = shader {
+        groups.push(whole(LayerShaderGroupKind::Declared, shader));
+    }
+    groups.push(whole(
+        LayerShaderGroupKind::Content,
+        ShaderEffect {
+            name: crate::render_pipeline::shader::GROUP_COMPOSITE_SHADER.to_string(),
+            uniforms: composite,
+            mask_texture: None,
+            user_texture: None,
+        },
+    ));
+    frame.shader_groups.extend(groups);
 }
 
 fn group_blend_uniform(props: &LayerProps) -> f32 {
@@ -571,14 +661,16 @@ mod tests {
             clip_bounds: Some([0.0, 0.0, 16.0, 16.0]),
             shader: None,
             mesh: None,
-            stencil: None,
             native_emote: None,
         };
         let mut content_for = |id: &str| {
             if id == "1" {
-                vec![injected.clone()]
+                LayerContent {
+                    commands: vec![injected.clone()],
+                    ..LayerContent::default()
+                }
             } else {
-                Vec::new()
+                LayerContent::default()
             }
         };
 

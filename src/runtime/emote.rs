@@ -1,12 +1,11 @@
-use art3m1s_emote::{EmoteModel, PsbDocument, PsbResourceData};
 use asb_interpreter::EmoteLayerCommand;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 
 use super::CoreRuntime;
-use crate::artemis_emote::ArtemisEmoteLayer;
+use crate::artemis_emote::{ArtemisEmoteLayer, AtlasSource, EmoteAtlas};
 use crate::host_files::HostResources;
-use crate::render_pipeline::draw::{DrawCommand, TextureId, TextureInfo, TextureProvider};
+use crate::render_pipeline::draw::{LayerContent, TextureId, TextureInfo, TextureProvider};
 
 pub(super) type SharedEmoteState = Arc<Mutex<EmoteState>>;
 
@@ -47,8 +46,7 @@ struct LayerSlots {
 
 struct EmoteInstance {
     playback: ArtemisEmoteLayer,
-    textures: BTreeMap<String, EmoteTextureState>,
-    texture_source_bytes: usize,
+    textures: Vec<EmoteTextureState>,
     resources: HostResources,
     #[cfg(any(
         target_os = "android",
@@ -60,10 +58,8 @@ struct EmoteInstance {
 
 struct EmoteTextureState {
     name: String,
-    width: u32,
-    height: u32,
     gpu: Option<(TextureId, TextureInfo)>,
-    source: Option<PsbResourceData>,
+    source: Option<EmoteAtlas>,
 }
 
 impl EmoteState {
@@ -95,19 +91,9 @@ impl EmoteState {
         height: u32,
         resources: HostResources,
     ) -> Result<bool, String> {
-        if files.len() != 1 {
-            return Err(format!(
-                "E-Mote layer {id} requires exactly one embedded-texture PSB, got {}",
-                files.len()
-            ));
-        }
-        let (path, bytes) = files
-            .into_iter()
-            .next()
-            .ok_or_else(|| format!("E-Mote layer {id} has no model file"))?;
         self.next_generation = self.next_generation.wrapping_add(1);
         let generation = self.next_generation;
-        let instance = EmoteInstance::new(generation, &path, bytes, width, height, resources)?;
+        let instance = EmoteInstance::new(generation, &files, width, height, resources)?;
         let slots = self.layers.entry(id.to_string()).or_default();
         slots.attach_to_scene = true;
         if slots.active.is_none() {
@@ -195,7 +181,7 @@ impl EmoteState {
     pub fn build_commands(
         &mut self,
         provider: &mut dyn TextureProvider,
-    ) -> (HashMap<String, Vec<DrawCommand>>, HashSet<String>) {
+    ) -> (HashMap<String, LayerContent>, HashSet<String>) {
         let mut commands = HashMap::new();
         let mut retained = HashSet::new();
         for (layer_id, slots) in &mut self.layers {
@@ -203,7 +189,7 @@ impl EmoteState {
                 continue;
             };
             match instance.build_commands(provider, &mut retained) {
-                Ok(draws) if !draws.is_empty() => {
+                Ok(draws) if !draws.commands.is_empty() => {
                     commands.insert(layer_id.clone(), draws);
                 }
                 Ok(_) => {}
@@ -219,36 +205,32 @@ impl EmoteState {
 impl EmoteInstance {
     fn new(
         generation: u64,
-        path: &str,
-        bytes: Vec<u8>,
+        files: &[(String, Vec<u8>)],
         width: u32,
         height: u32,
         resources: HostResources,
     ) -> Result<Self, String> {
-        let document = PsbDocument::from_bytes(bytes)
-            .map_err(|error| format!("failed to parse E-Mote model {path}: {error}"))?;
-        let mut model = EmoteModel::from_document(document)
-            .map_err(|error| format!("failed to load E-Mote model {path}: {error}"))?;
-        let (texture_source_bytes, mut texture_data) = model
-            .take_texture_data()
-            .map_err(|error| format!("failed to detach E-Mote textures {path}: {error}"))?;
-        let mut textures = BTreeMap::new();
-        for (texture_id, texture) in model.atlas().textures() {
-            textures.insert(
-                texture_id.clone(),
-                EmoteTextureState {
-                    name: format!(":emote/{generation}/{texture_id}"),
-                    width: texture.width,
-                    height: texture.height,
-                    gpu: None,
-                    source: texture_data.remove(texture_id),
-                },
-            );
-        }
+        let bytes = files
+            .iter()
+            .map(|(_, bytes)| &bytes[..])
+            .collect::<Vec<_>>();
+        let (playback, atlases) =
+            ArtemisEmoteLayer::load(&bytes, width, height).map_err(|error| {
+                let paths = files.iter().map(|(path, _)| &path[..]).collect::<Vec<_>>();
+                format!("failed to load E-Mote model {}: {error}", paths.join(", "))
+            })?;
+        let textures = atlases
+            .into_iter()
+            .enumerate()
+            .map(|(index, atlas)| EmoteTextureState {
+                name: format!(":emote/{generation}/{index}"),
+                gpu: None,
+                source: Some(atlas),
+            })
+            .collect();
         Ok(Self {
-            playback: ArtemisEmoteLayer::new(model, generation, width, height),
+            playback,
             textures,
-            texture_source_bytes,
             resources,
             #[cfg(any(
                 target_os = "android",
@@ -260,13 +242,11 @@ impl EmoteInstance {
     }
 
     fn source_bytes(&self) -> u64 {
-        let live_sources = self
-            .textures
-            .values()
+        self.textures
+            .iter()
             .filter_map(|texture| texture.source.as_ref())
-            .map(|source| source.as_bytes().len() as u64)
-            .sum::<u64>();
-        (self.texture_source_bytes as u64).max(live_sources)
+            .map(|atlas| atlas.source.as_bytes().len() as u64)
+            .sum()
     }
 }
 
@@ -275,134 +255,27 @@ impl EmoteInstance {
         &mut self,
         provider: &mut dyn TextureProvider,
         retained: &mut HashSet<String>,
-    ) -> Result<Vec<DrawCommand>, String> {
-        for (texture_id, texture) in &mut self.textures {
-            retained.insert(texture.name.clone());
-            if texture.gpu.is_none() {
-                let compressed = texture.source.as_ref().ok_or_else(|| {
-                    format!("E-Mote texture {texture_id} was evicted after source release")
-                })?;
-                let compressed = compressed.as_bytes();
-                texture.gpu = provider.upload_dxt5_render_only(
-                    &texture.name,
-                    texture.width,
-                    texture.height,
-                    compressed,
-                );
-
-                #[cfg(any(
-                    target_os = "android",
-                    target_os = "ios",
-                    all(target_os = "macos", target_arch = "aarch64")
-                ))]
-                let mut decoded_rgba = None;
-                #[cfg(any(
-                    target_os = "android",
-                    target_os = "ios",
-                    all(target_os = "macos", target_arch = "aarch64")
-                ))]
-                if texture.gpu.is_none() && provider.supports_astc_4x4() {
-                    let cache_path = astc_cache_path(compressed, texture.width, texture.height);
-                    if let Ok(cached) = self.resources.read_file(&cache_path)
-                        && crate::platform::mobile_astc::astc_4x4_len(texture.width, texture.height)
-                            == Some(cached.len())
-                    {
-                        texture.gpu = provider.upload_astc_4x4_render_only(
-                            &texture.name,
-                            texture.width,
-                            texture.height,
-                            &cached,
-                        );
-                    }
-                    if texture.gpu.is_none() {
-                        let rgba = self
-                            .playback
-                            .model()
-                            .atlas()
-                            .decode_texture_data_rgba8(texture_id, compressed)
-                            .map_err(|error| {
-                                format!("failed to decode E-Mote texture {texture_id}: {error}")
-                            })?;
-                        if self.astc_encoder.is_none() {
-                            match crate::platform::mobile_astc::AstcEncoder::new() {
-                                Ok(encoder) => self.astc_encoder = Some(encoder),
-                                Err(error) => {
-                                    crate::core_warn!("[E-Mote] ASTC encoder unavailable: {error}");
-                                }
-                            }
-                        }
-                        if let Some(encoder) = self.astc_encoder.as_mut() {
-                            match encoder.encode_rgba8(texture.width, texture.height, &rgba) {
-                                Ok(astc) => {
-                                    if let Err(error) = self.resources.write(&cache_path, &astc) {
-                                        crate::core_debug!(
-                                            "[E-Mote] ASTC cache write failed {cache_path}: {error}"
-                                        );
-                                    }
-                                    texture.gpu = provider.upload_astc_4x4_render_only(
-                                        &texture.name,
-                                        texture.width,
-                                        texture.height,
-                                        &astc,
-                                    );
-                                }
-                                Err(error) => {
-                                    crate::core_warn!(
-                                        "[E-Mote] ASTC encode failed for {texture_id}: {error}"
-                                    );
-                                }
-                            }
-                        }
-                        decoded_rgba = Some(rgba);
-                    }
-                }
-                if texture.gpu.is_none() {
-                    #[cfg(any(
-                        target_os = "android",
-                        target_os = "ios",
-                        all(target_os = "macos", target_arch = "aarch64")
-                    ))]
-                    let rgba = if let Some(rgba) = decoded_rgba.take() {
-                        rgba
-                    } else {
-                        self.playback
-                            .model()
-                            .atlas()
-                            .decode_texture_data_rgba8(texture_id, compressed)
-                            .map_err(|error| {
-                                format!("failed to decode E-Mote texture {texture_id}: {error}")
-                            })?
-                    };
-                    #[cfg(not(any(
-                        target_os = "android",
-                        target_os = "ios",
-                        all(target_os = "macos", target_arch = "aarch64")
-                    )))]
-                    let rgba = self
-                        .playback
-                        .model()
-                        .atlas()
-                        .decode_texture_data_rgba8(texture_id, compressed)
-                        .map_err(|error| {
-                            format!("failed to decode E-Mote texture {texture_id}: {error}")
-                        })?;
-                    texture.gpu = provider.upload_rgba_render_only(
-                        &texture.name,
-                        texture.width,
-                        texture.height,
-                        &rgba,
-                    );
-                }
-                if texture.gpu.is_some() {
-                    texture.source = None;
-                }
+    ) -> Result<LayerContent, String> {
+        let mut released = 0;
+        for index in 0..self.textures.len() {
+            retained.insert(self.textures[index].name.clone());
+            if self.textures[index].gpu.is_some() {
+                continue;
             }
+            let Some(atlas) = self.textures[index].source.take() else {
+                return Err(format!("E-Mote atlas {index} was evicted from the GPU"));
+            };
+            let name = self.textures[index].name.clone();
+            let gpu = self.upload(provider, &name, &atlas);
+            // Pixels which are on the GPU are not needed any more.
+            if matches!(gpu, Ok(Some(_))) {
+                released += atlas.source.as_bytes().len();
+            } else {
+                self.textures[index].source = Some(atlas);
+            }
+            self.textures[index].gpu = gpu?;
         }
-        if self
-            .textures
-            .values()
-            .all(|texture| texture.source.is_none())
-        {
+        if released != 0 {
             #[cfg(any(
                 target_os = "android",
                 target_os = "ios",
@@ -411,25 +284,82 @@ impl EmoteInstance {
             {
                 self.astc_encoder = None;
             }
-            let released = std::mem::take(&mut self.texture_source_bytes);
-            if released != 0 {
-                crate::core_info!(
-                    "[E-Mote] released {:.1} MiB shared texture source after GPU upload",
-                    released as f64 / (1024.0 * 1024.0)
-                );
+            crate::core_info!(
+                "[E-Mote] released {:.1} MiB texture source after GPU upload",
+                released as f64 / (1024.0 * 1024.0)
+            );
+        }
+        let textures = self.textures.iter().map(|t| t.gpu).collect::<Vec<_>>();
+        self.playback.content(&textures)
+    }
+
+    fn upload(
+        &mut self,
+        provider: &mut dyn TextureProvider,
+        name: &str,
+        atlas: &EmoteAtlas,
+    ) -> Result<Option<(TextureId, TextureInfo)>, String> {
+        let (width, height) = (atlas.width, atlas.height);
+        if let AtlasSource::Bc3(blocks) = &atlas.source
+            && let Some(gpu) = provider.upload_dxt5_render_only(name, width, height, blocks)
+        {
+            return Ok(Some(gpu));
+        }
+        #[cfg(any(
+            target_os = "android",
+            target_os = "ios",
+            all(target_os = "macos", target_arch = "aarch64")
+        ))]
+        if provider.supports_astc_4x4()
+            && let Some(gpu) = self.upload_astc(provider, name, atlas)?
+        {
+            return Ok(Some(gpu));
+        }
+        Ok(provider.upload_rgba_render_only(name, width, height, &atlas.to_rgba()?))
+    }
+
+    /// Uploads the atlas as ASTC, from the cache of earlier runs if possible.
+    #[cfg(any(
+        target_os = "android",
+        target_os = "ios",
+        all(target_os = "macos", target_arch = "aarch64")
+    ))]
+    fn upload_astc(
+        &mut self,
+        provider: &mut dyn TextureProvider,
+        name: &str,
+        atlas: &EmoteAtlas,
+    ) -> Result<Option<(TextureId, TextureInfo)>, String> {
+        let (width, height) = (atlas.width, atlas.height);
+        let cache_path = astc_cache_path(atlas.source.as_bytes(), width, height);
+        if let Ok(cached) = self.resources.read_file(&cache_path)
+            && crate::platform::mobile_astc::astc_4x4_len(width, height) == Some(cached.len())
+            && let Some(gpu) = provider.upload_astc_4x4_render_only(name, width, height, &cached)
+        {
+            return Ok(Some(gpu));
+        }
+        if self.astc_encoder.is_none() {
+            match crate::platform::mobile_astc::AstcEncoder::new() {
+                Ok(encoder) => self.astc_encoder = Some(encoder),
+                Err(error) => {
+                    crate::core_warn!("[E-Mote] ASTC encoder unavailable: {error}");
+                }
             }
         }
-
-        Ok(self
-            .playback
-            .evaluate()
-            .map_err(|error| error.to_string())?
-            .into_iter()
-            .filter_map(|item| {
-                let (texture, info) = self.textures.get(&item.texture_id)?.gpu?;
-                self.playback.draw_command(item, texture, info)
-            })
-            .collect())
+        let Some(encoder) = self.astc_encoder.as_mut() else {
+            return Ok(None);
+        };
+        let astc = match encoder.encode_rgba8(width, height, &atlas.to_rgba()?) {
+            Ok(astc) => astc,
+            Err(error) => {
+                crate::core_warn!("[E-Mote] ASTC encode failed for {name}: {error}");
+                return Ok(None);
+            }
+        };
+        if let Err(error) = self.resources.write(&cache_path, &astc) {
+            crate::core_debug!("[E-Mote] ASTC cache write failed {cache_path}: {error}");
+        }
+        Ok(provider.upload_astc_4x4_render_only(name, width, height, &astc))
     }
 }
 
@@ -477,139 +407,7 @@ impl CoreRuntime {
 
     pub(super) fn build_emote_commands(
         &mut self,
-    ) -> (HashMap<String, Vec<DrawCommand>>, HashSet<String>) {
+    ) -> (HashMap<String, LayerContent>, HashSet<String>) {
         self.emote.lock().unwrap().build_commands(&mut *self.gpu)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use std::collections::BTreeMap;
-
-    use art3m1s_emote::{EmoteMotionEvaluator, EmoteRenderState};
-
-    use super::{EmoteLayerCommand, EmoteState};
-    use crate::compositor::mock::MockProvider;
-    use crate::render_pipeline::draw::DrawList;
-
-    fn nekomiko_model_path() -> std::path::PathBuf {
-        let root = std::env::var_os("ART3M1S_FIXTURE_NEKOMIKO_DIR")
-            .map(std::path::PathBuf::from)
-            .or_else(|| {
-                std::env::var_os("ART3M1S_FIXTURES_DIR")
-                    .map(std::path::PathBuf::from)
-                    .map(|base| base.join("nekomiko"))
-            })
-            .expect(
-                "set ART3M1S_FIXTURE_NEKOMIKO_DIR or ART3M1S_FIXTURES_DIR before running ignored compatibility tests",
-            );
-        root.join("image/fhd/fg/aya/tay_0.psb")
-    }
-
-    #[test]
-    #[ignore = "requires the external nekomiko fixture"]
-    fn builds_nekomiko_draw_commands() {
-        let path = nekomiko_model_path();
-        let bytes = std::fs::read(&path).unwrap();
-
-        let mut state = EmoteState::default();
-        assert!(
-            !state
-                .create_layer(
-                    "1.0",
-                    vec![(path.display().to_string(), bytes)],
-                    1600,
-                    1350,
-                    crate::host_files::default_resources().clone(),
-                )
-                .unwrap()
-        );
-        let instance = state.layers["1.0"].active.as_ref().unwrap();
-        assert!(instance.playback.model().source_document().is_none());
-        assert!(
-            instance
-                .textures
-                .values()
-                .all(|texture| texture.source.is_some())
-        );
-        {
-            let instance = state.layers["1.0"].active.as_ref().unwrap();
-            let items = EmoteMotionEvaluator::new(instance.playback.model())
-                .evaluate_base(&EmoteRenderState {
-                    motion_time: 0.0,
-                    variables: BTreeMap::from([("face_eye_open".to_string(), 5.0)]),
-                })
-                .unwrap();
-            let position = |label: &str| {
-                items
-                    .iter()
-                    .position(|item| item.layer_label == label)
-                    .unwrap_or_else(|| panic!("missing E-Mote eye layer {label}"))
-            };
-            assert!(position("eye_L") < position("mabuta"));
-            assert!(position("shirome") < position("mabuta"));
-        }
-        state
-            .command(
-                "1.0",
-                false,
-                EmoteLayerCommand::SetScale {
-                    scale: 0.6,
-                    origin_x: 0.0,
-                    origin_y: 0.0,
-                },
-            )
-            .unwrap();
-        state
-            .command(
-                "1.0",
-                false,
-                EmoteLayerCommand::PlayTimeline {
-                    label: "笑顔_ボイス再生用".to_string(),
-                    flags: 1,
-                },
-            )
-            .unwrap();
-        state.advance(16);
-        state.advance(3_000);
-
-        let mut provider = MockProvider::new();
-        let (commands, retained) = state.build_commands(&mut provider);
-        assert!(!commands["1.0"].is_empty());
-        assert_eq!(retained.len(), 8);
-        assert!(
-            state.layers["1.0"]
-                .active
-                .as_ref()
-                .unwrap()
-                .playback
-                .model()
-                .source_document()
-                .is_none()
-        );
-        assert!(
-            state.layers["1.0"]
-                .active
-                .as_ref()
-                .unwrap()
-                .textures
-                .values()
-                .all(|texture| texture.source.is_none())
-        );
-        assert!(commands["1.0"].iter().any(|command| command.mesh.is_some()));
-        let mut frame = DrawList {
-            commands: commands["1.0"].clone(),
-            ..DrawList::default()
-        };
-        frame.materialize_stencil_groups(crate::render_pipeline::shader::ALPHA_MASK_SHADER);
-        assert!(!frame.mask_commands.is_empty());
-        assert!(
-            frame
-                .shader_groups
-                .iter()
-                .any(|group| group.mask_range.is_some())
-        );
-        assert_eq!(state.clear(), 1);
-        assert!(state.layers.is_empty());
     }
 }

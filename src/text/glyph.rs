@@ -1281,7 +1281,6 @@ impl TextRenderer for GlyphTextRenderer {
                         clip_bounds: None,
                         shader: None,
                         mesh: None,
-                        stencil: None,
                         native_emote: None,
                     };
                     if has_shadow {
@@ -1364,7 +1363,6 @@ impl TextRenderer for GlyphTextRenderer {
                         clip_bounds: None,
                         shader: None,
                         mesh: None,
-                        stencil: None,
                         native_emote: None,
                     });
                 }
@@ -1416,7 +1414,6 @@ impl TextRenderer for GlyphTextRenderer {
                             clip_bounds: None,
                             shader: None,
                             mesh: None,
-                            stencil: None,
                             native_emote: None,
                         });
                     }

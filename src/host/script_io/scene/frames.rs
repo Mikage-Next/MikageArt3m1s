@@ -120,7 +120,6 @@ impl SceneProjection {
             Some(&mut text_for),
             Some(&files),
         );
-        frame.materialize_stencil_groups(art3m1s_render::ALPHA_MASK_SHADER);
         if !frame.mask_commands.is_empty() {
             frame
                 .shader_groups
@@ -151,6 +150,10 @@ impl SceneProjection {
                         shader: Some(shader),
                     });
                 }
+                continue;
+            }
+            // Frame packets have no blend which reads the picture below.
+            if effect.name == art3m1s_render::BACKDROP_BLEND_SHADER {
                 continue;
             }
             if effect.name == art3m1s_render::ALPHA_MASK_SHADER {

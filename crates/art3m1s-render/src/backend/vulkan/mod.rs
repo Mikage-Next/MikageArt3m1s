@@ -192,6 +192,7 @@ enum ShaderKind {
     PresentAntialias,
     AlphaMask,
     GroupComposite,
+    BackdropBlend,
     RuleTransition,
     Custom(ShaderId),
 }
@@ -224,6 +225,7 @@ struct ShaderModules {
     present_antialias: vk::ShaderModule,
     alpha_mask: vk::ShaderModule,
     group: vk::ShaderModule,
+    backdrop: vk::ShaderModule,
     rule: vk::ShaderModule,
 }
 
@@ -648,6 +650,7 @@ impl VulkanBackend {
             Some(crate::shader::PRESENT_ANTIALIAS_SHADER) => ShaderKind::PresentAntialias,
             Some(crate::shader::ALPHA_MASK_SHADER) => ShaderKind::AlphaMask,
             Some(crate::shader::GROUP_COMPOSITE_SHADER) => ShaderKind::GroupComposite,
+            Some(crate::shader::BACKDROP_BLEND_SHADER) => ShaderKind::BackdropBlend,
             Some(crate::shader::RULE_TRANS_SHADER) => ShaderKind::RuleTransition,
             Some(name) => self
                 .runtime_shaders
@@ -800,6 +803,10 @@ fn create_shaders(device: &Device) -> Result<ShaderModules, String> {
         group: module(
             device,
             include_bytes!(concat!(env!("OUT_DIR"), "/vulkan_group.frag.spv")),
+        )?,
+        backdrop: module(
+            device,
+            include_bytes!(concat!(env!("OUT_DIR"), "/vulkan_backdrop.frag.spv")),
         )?,
         rule: module(
             device,
@@ -2623,6 +2630,8 @@ impl VulkanBackend {
             self.clear_current(gt, [0.; 4], None);
             self.encode_range(gt, frame, g.start, g.end, gi, depth + 1, None)?;
             self.transition_private(false, depth, vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL);
+            // Its picture below is always another group.
+            let backdrop = g.effect.name == crate::shader::BACKDROP_BLEND_SHADER && depth > 0;
             let mask = if let Some([s, e]) = g.mask_range {
                 let mt = self.ensure_target(true, depth)?;
                 self.clear_current(mt, [0.; 4], None);
@@ -2631,6 +2640,30 @@ impl VulkanBackend {
                 }
                 self.transition_private(true, depth, vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL);
                 Some(mt.view)
+            } else if backdrop {
+                // The shader reads the picture below from a copy.
+                let copy_target = self.ensure_target(true, depth)?;
+                self.transition_private(
+                    false,
+                    depth - 1,
+                    vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
+                );
+                let copy = solid_command(self.scene_size, [1.; 3], 1., g.clip_bounds);
+                self.encode_draw(
+                    copy_target,
+                    &copy,
+                    None,
+                    Some(target.view),
+                    None,
+                    Some(PipelineBlend::Replace),
+                )?;
+                self.transition_private(
+                    false,
+                    depth - 1,
+                    vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL,
+                );
+                self.transition_private(true, depth, vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL);
+                Some(copy_target.view)
             } else {
                 None
             };
@@ -2644,7 +2677,7 @@ impl VulkanBackend {
                 },
                 transform: glam::Affine2::IDENTITY,
                 opacity: 1.,
-                blend: group_blend(&g),
+                blend: crate::shader::group_blend(&g.effect),
                 color: ColorFilter::default(),
                 clip: ClipRect {
                     uv_offset: [0., 0.],
@@ -2654,10 +2687,10 @@ impl VulkanBackend {
                 clip_bounds: g.clip_bounds,
                 shader: Some(effect),
                 mesh: None,
-                stencil: None,
                 native_emote: None,
             };
-            self.encode_draw(target, &composite, damage, Some(gt.view), mask, None)?;
+            let blend = backdrop.then_some(PipelineBlend::Replace);
+            self.encode_draw(target, &composite, damage, Some(gt.view), mask, blend)?;
             i = g.end;
         }
         Ok(())
@@ -3183,6 +3216,10 @@ impl VulkanBackend {
                 self.shaders.group,
                 CString::new("group_composite_fragment").unwrap(),
             ),
+            ShaderKind::BackdropBlend => (
+                self.shaders.backdrop,
+                CString::new("backdrop_blend_fragment").unwrap(),
+            ),
             ShaderKind::RuleTransition => (
                 self.shaders.rule,
                 CString::new("rule_transition_fragment").unwrap(),
@@ -3562,7 +3599,6 @@ impl VulkanBackend {
                 user_texture: None,
             }),
             mesh: None,
-            stencil: None,
             native_emote: None,
         };
         let result = self.encode_draw(
@@ -3818,6 +3854,8 @@ impl Drop for VulkanBackend {
             self.device
                 .destroy_shader_module(self.shaders.alpha_mask, None);
             self.device.destroy_shader_module(self.shaders.group, None);
+            self.device
+                .destroy_shader_module(self.shaders.backdrop, None);
             self.device.destroy_shader_module(self.shaders.rule, None);
             self.device.destroy_sampler(self.sampler, None);
             self.device.destroy_sampler(self.nearest_sampler, None);
@@ -3868,21 +3906,6 @@ fn next_group(
         .filter(|(_, g)| g.start == start && g.end > start && g.end <= end)
         .max_by_key(|(i, g)| (g.end, *i))
         .map(|(i, g)| (i, g.clone()))
-}
-fn group_blend(g: &ShaderGroup) -> BlendMode {
-    match g
-        .effect
-        .uniforms
-        .get("blendMode")
-        .and_then(|x| x.first())
-        .copied()
-        .unwrap_or(0.) as i32
-    {
-        1 => BlendMode::PremultipliedAdd,
-        2 => BlendMode::Screen,
-        3 => BlendMode::Multiply,
-        _ => BlendMode::PremultipliedAlpha,
-    }
 }
 fn intersect_optional(a: Option<[f32; 4]>, b: Option<[f32; 4]>) -> Option<[f32; 4]> {
     match (a, b) {
@@ -4003,7 +4026,7 @@ fn effect_uniforms(c: &DrawCommand) -> EffectUniforms {
         negative_padding: [
             u("negative", 0, c.color.negative as u8 as f32),
             u("invertMask", 0, 0.),
-            0.,
+            u("mode", 0, 0.),
             0.,
         ],
     }
@@ -4031,7 +4054,6 @@ fn solid_command(e: Extent2D, m: [f32; 3], opacity: f32, b: Option<[f32; 4]>) ->
         clip_bounds: b,
         shader: None,
         mesh: None,
-        stencil: None,
         native_emote: None,
     }
 }
@@ -4093,9 +4115,10 @@ fn blend_state(b: PipelineBlend) -> vk::PipelineColorBlendAttachmentState {
         ),
         PipelineBlend::Draw(mode @ (BlendMode::Opaque | BlendMode::Product
             | BlendMode::DestinationSquared | BlendMode::Minimum | BlendMode::Maximum
-            | BlendMode::Subtract)) => {
+            | BlendMode::Subtract | BlendMode::Plus)) => {
             let (op, src, dst) = match mode {
                 BlendMode::Opaque => (vk::BlendOp::ADD, vk::BlendFactor::ONE, vk::BlendFactor::ZERO),
+                BlendMode::Plus => (vk::BlendOp::ADD, vk::BlendFactor::ONE, vk::BlendFactor::ONE),
                 BlendMode::Product => (vk::BlendOp::ADD, vk::BlendFactor::DST_COLOR, vk::BlendFactor::ZERO),
                 BlendMode::DestinationSquared => (vk::BlendOp::ADD, vk::BlendFactor::ZERO, vk::BlendFactor::DST_COLOR),
                 BlendMode::Minimum => (vk::BlendOp::MIN, vk::BlendFactor::ONE, vk::BlendFactor::ONE),

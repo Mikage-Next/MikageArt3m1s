@@ -1,7 +1,6 @@
 use super::*;
 use crate::artemis_emote::ArtemisEmoteLayer;
-use crate::render_pipeline::draw::DrawCommand;
-use art3m1s_emote::{EmoteDrawItem, EmoteModel, PsbDocument};
+use crate::render_pipeline::draw::LayerContent;
 use asb_interpreter::EmoteLayerCommand;
 
 const MAX_EMOTE_LAYERS: usize = 128;
@@ -24,10 +23,8 @@ struct Layer {
 
 struct Model {
     playback: ArtemisEmoteLayer,
-    textures: HashMap<String, Arc<FrameTexture>>,
+    textures: Vec<Arc<FrameTexture>>,
     texture_bytes: usize,
-    items: Vec<EmoteDrawItem>,
-    dirty: bool,
 }
 
 impl SceneEmote {
@@ -53,9 +50,7 @@ impl SceneEmote {
         let mut changed = false;
         for layer in self.layers.values_mut() {
             for model in std::iter::once(&mut layer.active).chain(&mut layer.pending) {
-                let advanced = model.playback.advance(frames);
-                model.dirty |= advanced;
-                changed |= advanced;
+                changed |= model.playback.advance(frames);
             }
         }
         changed
@@ -91,25 +86,17 @@ impl SceneEmote {
             .generation
             .checked_add(1)
             .ok_or("E-Mote generation limit reached")?;
-        let document = PsbDocument::from_bytes(bytes).map_err(|error| error.to_string())?;
-        let mut model = EmoteModel::from_document(document).map_err(|error| error.to_string())?;
-        let (_, sources) = model
-            .take_texture_data()
-            .map_err(|error| error.to_string())?;
-        let mut textures = HashMap::new();
+        let (playback, atlases) = ArtemisEmoteLayer::load(&[&bytes], width, height)?;
+        let mut textures = Vec::new();
         let mut revision = self.texture_revision;
-        for (id, texture) in model.atlas().textures() {
-            let (width, height) = (texture.width, texture.height);
+        for atlas in &atlases {
+            let (width, height) = (atlas.width, atlas.height);
             let size = usize::try_from(u64::from(width) * u64::from(height))
                 .ok()
                 .and_then(|pixels| pixels.checked_mul(4))
                 .filter(|&size| size > 0 && size <= remaining && width <= 8192 && height <= 8192)
                 .ok_or("E-Mote atlas exceeds the texture budget")?;
-            let source = sources.get(id).ok_or("missing embedded E-Mote texture")?;
-            let rgba = model
-                .atlas()
-                .decode_texture_data_rgba8(id, source.as_bytes())
-                .map_err(|error| error.to_string())?;
+            let rgba = atlas.to_rgba()?.into_owned();
             if rgba.len() != size {
                 return Err("invalid E-Mote atlas size".into());
             }
@@ -117,23 +104,18 @@ impl SceneEmote {
                 .checked_add(1)
                 .filter(|id| *id < EMOTE_TEXTURE_BASE)
                 .ok_or("E-Mote texture revision limit reached")?;
-            textures.insert(
-                id.clone(),
-                Arc::new(FrameTexture {
-                    revision: EMOTE_TEXTURE_BASE | revision,
-                    width,
-                    height,
-                    rgba: rgba.into_boxed_slice(),
-                }),
-            );
+            textures.push(Arc::new(FrameTexture {
+                revision: EMOTE_TEXTURE_BASE | revision,
+                width,
+                height,
+                rgba: rgba.into_boxed_slice(),
+            }));
             remaining -= size;
         }
         let instance = Model {
-            playback: ArtemisEmoteLayer::new(model, generation, width, height),
+            playback,
             textures,
             texture_bytes: available - remaining,
-            items: Vec::new(),
-            dirty: true,
         };
         self.generation = generation;
         self.texture_revision = revision;
@@ -157,22 +139,17 @@ impl SceneEmote {
     pub(super) fn commands(
         &mut self,
         mut texture: impl FnMut(Arc<FrameTexture>) -> (crate::compositor::TextureId, TextureInfo),
-    ) -> HashMap<String, Vec<DrawCommand>> {
+    ) -> HashMap<String, LayerContent> {
         self.layers
             .iter_mut()
             .map(|(id, layer)| {
                 let model = layer.pending.as_mut().unwrap_or(&mut layer.active);
-                if std::mem::take(&mut model.dirty) {
-                    model.items = model.playback.evaluate().unwrap_or_default();
-                }
-                let draws = model
-                    .items
+                let textures = model
+                    .textures
                     .iter()
-                    .filter_map(|item| {
-                        let (index, info) = texture(model.textures.get(&item.texture_id)?.clone());
-                        model.playback.draw_command(item.clone(), index, info)
-                    })
-                    .collect();
+                    .map(|source| Some(texture(source.clone())))
+                    .collect::<Vec<_>>();
+                let draws = model.playback.content(&textures).unwrap_or_default();
                 (id.clone(), draws)
             })
             .collect()
@@ -247,7 +224,6 @@ impl SceneCallbacks {
             &mut layer.active
         };
         model.playback.command(command);
-        model.dirty = true;
         scene.dirty = true;
         Ok(())
     }

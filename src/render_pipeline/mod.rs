@@ -19,9 +19,9 @@ pub use art3m1s_render::{hlsl, post_process};
 pub mod transition;
 
 pub use draw::{
-    BlendMode, ClipRect, ColorFilter, DrawCommand, DrawList, DrawMesh, LayerDrawSource,
-    ShaderEffect, ShaderGroup, StencilMetadata, TextureId, TextureInfo, TextureOrigin,
-    TextureProvider,
+    BlendMode, ClipRect, ColorFilter, DrawCommand, DrawList, DrawMesh, LayerContent,
+    LayerContentSource, LayerDrawSource, ShaderEffect, ShaderGroup, TextureId, TextureInfo,
+    TextureOrigin, TextureProvider,
 };
 #[cfg(feature = "legacy")]
 pub use post_process::{
@@ -57,7 +57,7 @@ impl RenderPipeline<'_> {
     pub fn build_composited_with_content(
         &self,
         provider: &mut dyn TextureProvider,
-        content_for: Option<&mut LayerDrawSource<'_>>,
+        content_for: Option<&mut LayerContentSource<'_>>,
         text_for: Option<&mut LayerDrawSource<'_>>,
     ) -> DrawList {
         let compositor = self.compositor;
@@ -172,7 +172,7 @@ impl<'a> RenderPipeline<'a> {
     pub fn build_with_content(
         &self,
         provider: &mut dyn TextureProvider,
-        content_for: Option<&mut LayerDrawSource<'_>>,
+        content_for: Option<&mut LayerContentSource<'_>>,
         text_for: Option<&mut LayerDrawSource<'_>>,
     ) -> DrawList {
         let compositor = self.compositor;
@@ -203,7 +203,7 @@ impl<'a> RenderPipeline<'a> {
         scene: &Scene,
         clock_ms: u64,
         provider: &mut dyn TextureProvider,
-        content_for: Option<&mut LayerDrawSource<'_>>,
+        content_for: Option<&mut LayerContentSource<'_>>,
         text_for: Option<&mut LayerDrawSource<'_>>,
     ) -> DrawList {
         self.compositor.process_layer_edits(provider);

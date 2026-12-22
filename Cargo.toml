@@ -15,15 +15,15 @@ exclude = ["crates"]
 
 [dependencies]
 asb-interpreter = { path = "crates/asb-interpreter", default-features = false }
-art3m1s-emote = { path = "crates/art3m1s-emote", default-features = false }
 art3m1s-log = { path = "crates/art3m1s-log" }
-art3m1s-render = { path = "crates/art3m1s-render", features = ["artemis-frame", "emote"] }
+art3m1s-render = { path = "crates/art3m1s-render", features = ["artemis-frame"] }
 pfs-upk-rust = { path = "crates/pfs-upk-rust", optional = true }
 art3m1s-media = { path = "crates/art3m1s-media", optional = true }
 encoding_rs = "0.8"
 # Reads the original engine's saves.
 flate2 = { version = "1", optional = true }
 glam = "0.30"
+mikage-motion = { git = "https://github.com/Mikage-Next/MikageMotion", rev = "84b451a26f28ee4613959ef30aa0f352296dcc5d" }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 # GPU texture and cover image decoding.
@@ -43,7 +43,6 @@ legacy = [
     "dep:pfs-upk-rust",
     "dep:art3m1s-media",
     "dep:ctt-astcenc",
-    "art3m1s-emote/filesystem",
     "asb-interpreter/console-diagnostics",
     "asb-interpreter/filesystem-fallback",
     "asb-interpreter/system-clock",

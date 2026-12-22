@@ -390,7 +390,6 @@ impl RuntimeMediaSession {
             clip_bounds: Some([0.0, 0.0, stage_width as f32, stage_height as f32]),
             shader: None,
             mesh: None,
-            stencil: None,
             native_emote: None,
         });
     }

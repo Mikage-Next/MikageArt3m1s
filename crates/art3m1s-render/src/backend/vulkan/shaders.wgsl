@@ -135,6 +135,7 @@ fn sprite_fragment(in: RasterData) -> @location(0) vec4<f32> {
             local_uv.x,
         );
         color *= mix(top, bottom, local_uv.y);
+        color = vec4<f32>(clamp(color.rgb, vec3<f32>(0.0), vec3<f32>(1.0)), color.a);
         if (uniforms.sprite.emote_wipe.z > 0.5) {
             color.a = clamp(
                 color.a * uniforms.sprite.emote_wipe.x + uniforms.sprite.emote_wipe.y,
@@ -185,26 +186,71 @@ fn alpha_mask_fragment(in: RasterData) -> @location(0) vec4<f32> {
 fn group_composite_fragment(in: RasterData) -> @location(0) vec4<f32> {
     let color = textureSample(source_texture, linear_sampler, in.uv);
     let source_alpha = color.a;
-    var rgb = vec3<f32>(0.0);
-    if (source_alpha > 0.0) {
-        rgb = color.rgb / source_alpha;
-    }
+    // Light added over nothing has no alpha, but it is still there.
+    let coverage = select(1.0, source_alpha, source_alpha > 0.0);
+    var rgb = color.rgb / coverage;
     rgb *= uniforms.effect.color_multiply_grayscale.xyz;
     if (uniforms.effect.color_multiply_grayscale.w != 0.0) {
         let gray = dot(rgb, vec3<f32>(0.299, 0.587, 0.114));
         rgb = vec3<f32>(gray);
     }
     if (uniforms.effect.negative_padding.x != 0.0) {
-        rgb = vec3<f32>(1.0) - rgb;
+        rgb = select(vec3<f32>(0.0), vec3<f32>(1.0) - rgb, source_alpha > 0.0);
     }
     let mask_alpha = textureSample(mask_texture, linear_sampler, in.uv).a;
-    let output_alpha = mix(
-        source_alpha,
-        1.0,
-        uniforms.effect.alpha_progress_vague_opaque.w,
-    ) * uniforms.effect.alpha_progress_vague_opaque.x * mask_alpha;
-    return vec4<f32>(rgb * output_alpha, output_alpha);
+    let opaque = uniforms.effect.alpha_progress_vague_opaque.w;
+    let opacity = uniforms.effect.alpha_progress_vague_opaque.x * mask_alpha;
+    return vec4<f32>(
+        rgb * mix(coverage, 1.0, opaque) * opacity,
+        mix(source_alpha, 1.0, opaque) * opacity,
+    );
 }
+
+// SPDX-SnippetBegin
+// SPDX-License-Identifier: GPL-3.0-or-later
+const EMOTE_LUMA: vec3<f32> = vec3<f32>(0.298912, 0.586611, 0.114478);
+
+// The blends 256 to 267 of E-mote, numbered from 0: b is below, c on top.
+fn backdrop_combine(mode: u32, b: vec3<f32>, c: vec3<f32>) -> vec3<f32> {
+    let one = vec3<f32>(1.0);
+    let half = vec3<f32>(0.5);
+    let tiny = vec3<f32>(1e-6);
+    var r = b;
+    switch mode {
+        case 0u: { r = b + c; }
+        case 1u: { r = b + c - one; }
+        case 2u: { r = select(one - (one - b) * (one - c) * 2.0, b * c * 2.0, b < half); }
+        case 3u: { r = select(one - (one - b) * (one - c) * 2.0, b * c * 2.0, c < half); }
+        case 4u: {
+            let e = select((one - c) * 2.0, half / max(c, tiny), c > half);
+            r = select(pow(max(b, tiny), e), vec3<f32>(0.0), (b <= vec3<f32>(0.0)) & (e > vec3<f32>(0.0)));
+        }
+        case 5u: { r = b / max(one - c, tiny); }
+        case 6u: { r = one - (one - b) / max(c, tiny); }
+        case 7u: { r = max(b, c); }
+        case 8u: { r = min(b, c); }
+        case 9u: { r = abs(b - c); }
+        case 10u: { r = b + c - 2.0 * b * c; }
+        case 11u: { r = dot(b, EMOTE_LUMA) * c; }
+        default: {}
+    }
+    return clamp(r, vec3<f32>(0.0), one);
+}
+
+// Source and picture below are premultiplied. The result replaces the target.
+@fragment
+fn backdrop_blend_fragment(in: RasterData) -> @location(0) vec4<f32> {
+    let s = textureSample(source_texture, linear_sampler, in.uv);
+    let d = textureSample(mask_texture, linear_sampler, in.uv);
+    if (s.a <= 0.0 || d.a <= 0.0) {
+        return d;
+    }
+    let mode = u32(uniforms.effect.negative_padding.z);
+    let one = vec3<f32>(1.0);
+    let r = backdrop_combine(mode, min(d.rgb / d.a, one), min(s.rgb / s.a, one)) * d.a;
+    return vec4<f32>(mix(d.rgb, r, s.a), d.a);
+}
+// SPDX-SnippetEnd
 
 @fragment
 fn rule_transition_fragment(in: RasterData) -> @location(0) vec4<f32> {

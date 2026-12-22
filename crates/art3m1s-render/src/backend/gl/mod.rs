@@ -70,25 +70,6 @@ fn next_shader_group(
         .map(|(group_index, group)| (group_index, group.clone()))
 }
 
-fn shader_group_blend(group: &ShaderGroup) -> BlendMode {
-    if group.effect.name != crate::shader::GROUP_COMPOSITE_SHADER {
-        return BlendMode::PremultipliedAlpha;
-    }
-    let mode = group
-        .effect
-        .uniforms
-        .get("blendMode")
-        .and_then(|values| values.first())
-        .copied()
-        .unwrap_or(0.0) as i32;
-    match mode {
-        1 => BlendMode::PremultipliedAdd,
-        2 => BlendMode::Screen,
-        3 => BlendMode::Multiply,
-        _ => BlendMode::PremultipliedAlpha,
-    }
-}
-
 /// GLES 渲染器：持有 GL 程序、四边形几何与舞台尺寸。
 ///
 /// 渲染器借用一个 [`glow::Context`]（用 `Rc` 共享，方便和
@@ -542,6 +523,10 @@ impl GlRenderer {
                 );
 
                 let mut effect = group.effect.clone();
+                if effect.name == crate::shader::BACKDROP_BLEND_SHADER {
+                    // An alpha mask without a mask changes nothing.
+                    effect.name = crate::shader::ALPHA_MASK_SHADER.to_owned();
+                }
                 if let Some([mask_start, mask_end]) = group.mask_range
                     && let Some((mask_framebuffer, mask_texture)) = self
                         .ensure_mask_group_target(depth)
@@ -589,7 +574,7 @@ impl GlRenderer {
                         // Rendering into a transparent group target produces
                         // premultiplied RGB. Composite that target without
                         // multiplying its alpha a second time.
-                        blend: shader_group_blend(&group),
+                        blend: crate::shader::group_blend(&group.effect),
                         color: ColorFilter::default(),
                         clip: ClipRect {
                             uv_offset: [0.0, 0.0],
@@ -599,7 +584,6 @@ impl GlRenderer {
                         clip_bounds: group.clip_bounds,
                         shader: Some(effect),
                         mesh: None,
-                        stencil: None,
                         native_emote: None,
                     },
                     None,
@@ -704,6 +688,9 @@ impl GlRenderer {
                 }
                 BlendMode::Product => {
                     gl.blend_func_separate(glow::DST_COLOR, glow::ZERO, glow::ZERO, glow::ONE);
+                }
+                BlendMode::Plus => {
+                    gl.blend_func_separate(glow::ONE, glow::ONE, glow::ZERO, glow::ONE);
                 }
                 BlendMode::DestinationSquared => {
                     gl.blend_func_separate(glow::ZERO, glow::DST_COLOR, glow::ZERO, glow::ONE);
@@ -1073,7 +1060,6 @@ impl GlRenderer {
                     clip_bounds: None,
                     shader: None,
                     mesh: None,
-                    stencil: None,
                     native_emote: None,
                 },
                 None,
@@ -1708,9 +1694,15 @@ mod tests {
     #[test]
     fn group_composite_uses_premultiplied_blend_variant() {
         let mut group = shader_group(0, 1, crate::shader::GROUP_COMPOSITE_SHADER);
-        assert_eq!(shader_group_blend(&group), BlendMode::PremultipliedAlpha);
+        assert_eq!(
+            crate::shader::group_blend(&group.effect),
+            BlendMode::PremultipliedAlpha
+        );
         group.effect.uniforms.insert("blendMode".into(), vec![1.0]);
-        assert_eq!(shader_group_blend(&group), BlendMode::PremultipliedAdd);
+        assert_eq!(
+            crate::shader::group_blend(&group.effect),
+            BlendMode::PremultipliedAdd
+        );
     }
 
     #[test]

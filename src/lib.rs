@@ -65,8 +65,6 @@ pub mod video;
 mod video_layer;
 
 #[cfg(feature = "legacy")]
-pub use art3m1s_emote as emote;
-#[cfg(feature = "legacy")]
 pub use art3m1s_media as media;
 #[cfg(feature = "legacy")]
 pub use asb_interpreter as script;

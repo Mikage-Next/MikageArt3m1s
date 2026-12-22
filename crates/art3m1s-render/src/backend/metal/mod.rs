@@ -315,6 +315,7 @@ enum ShaderKind {
     Unpremultiply,
     AlphaMask,
     GroupComposite,
+    BackdropBlend,
     RuleTransition,
     Custom(ShaderId),
 }
@@ -2823,6 +2824,25 @@ impl MetalBackend {
                     None,
                 )?;
                 Some(mask_target.texture)
+            } else if group.effect.name == crate::shader::BACKDROP_BLEND_SHADER {
+                // The shader reads the picture below from a copy.
+                let copy_target = self.ensure_mask_target(depth)?;
+                let mut copy = solid_command(self.scene_size, [1.0; 3], 1.0, group.clip_bounds);
+                copy.size = TextureInfo {
+                    width: target.extent.width,
+                    height: target.extent.height,
+                };
+                self.encode_draw(
+                    command_buffer,
+                    &copy_target,
+                    &copy,
+                    None,
+                    Some(&target.texture),
+                    None,
+                    Some(PipelineBlend::Replace),
+                    None,
+                )?;
+                Some(copy_target.texture)
             } else {
                 None
             };
@@ -2837,7 +2857,7 @@ impl MetalBackend {
                 },
                 transform: glam::Affine2::IDENTITY,
                 opacity: 1.0,
-                blend: shader_group_blend(&group),
+                blend: crate::shader::group_blend(&group.effect),
                 color: ColorFilter::default(),
                 clip: ClipRect {
                     uv_offset: [0.0, 0.0],
@@ -2847,7 +2867,6 @@ impl MetalBackend {
                 clip_bounds: group.clip_bounds,
                 shader: Some(effect),
                 mesh: None,
-                stencil: None,
                 native_emote: None,
             };
             #[cfg(all(target_os = "macos", feature = "gl"))]
@@ -2887,6 +2906,11 @@ impl MetalBackend {
                 Option<Texture>,
                 Option<PipelineBlend>,
             ) = (None, None);
+            let blend_override = if group.effect.name == crate::shader::BACKDROP_BLEND_SHADER {
+                Some(PipelineBlend::Replace)
+            } else {
+                blend_override
+            };
             self.encode_draw(
                 command_buffer,
                 target,
@@ -3210,7 +3234,6 @@ impl MetalBackend {
                 user_texture: None,
             }),
             mesh: None,
-            stencil: None,
             native_emote: None,
         };
         self.encode_draw(
@@ -3631,6 +3654,7 @@ impl MetalBackend {
             ShaderKind::Unpremultiply => "unpremultiply_fragment",
             ShaderKind::AlphaMask => "alpha_mask_fragment",
             ShaderKind::GroupComposite => "group_composite_fragment",
+            ShaderKind::BackdropBlend => "backdrop_blend_fragment",
             ShaderKind::RuleTransition => "rule_transition_fragment",
             ShaderKind::Custom(_) => "",
         });
@@ -3679,6 +3703,7 @@ impl MetalBackend {
             Some(crate::shader::PRESENT_ANTIALIAS_SHADER) => ShaderKind::PresentAntialias,
             Some(crate::shader::ALPHA_MASK_SHADER) => ShaderKind::AlphaMask,
             Some(crate::shader::GROUP_COMPOSITE_SHADER) => ShaderKind::GroupComposite,
+            Some(crate::shader::BACKDROP_BLEND_SHADER) => ShaderKind::BackdropBlend,
             Some(crate::shader::RULE_TRANS_SHADER) => ShaderKind::RuleTransition,
             Some(name) => self
                 .runtime_shaders
@@ -3803,7 +3828,6 @@ impl MetalBackend {
                 user_texture: None,
             }),
             mesh: None,
-            stencil: None,
             native_emote: None,
         };
         self.encode_draw(
@@ -3981,11 +4005,12 @@ fn apply_blend(
         }
         PipelineBlend::Draw(mode @ (BlendMode::Opaque | BlendMode::Product
             | BlendMode::DestinationSquared | BlendMode::Minimum | BlendMode::Maximum
-            | BlendMode::Subtract)) => {
+            | BlendMode::Subtract | BlendMode::Plus)) => {
             use MTLBlendFactor as Factor;
             use MTLBlendOperation as Operation;
             let (op, src, dst) = match mode {
                 BlendMode::Opaque => (Operation::Add, Factor::One, Factor::Zero),
+                BlendMode::Plus => (Operation::Add, Factor::One, Factor::One),
                 BlendMode::Product => (Operation::Add, Factor::DestinationColor, Factor::Zero),
                 BlendMode::DestinationSquared => (Operation::Add, Factor::Zero, Factor::DestinationColor),
                 BlendMode::Minimum => (Operation::Min, Factor::One, Factor::One),
@@ -4016,25 +4041,6 @@ fn set_factors(
     attachment.setDestinationRGBBlendFactor(destination);
     attachment.setSourceAlphaBlendFactor(source);
     attachment.setDestinationAlphaBlendFactor(destination);
-}
-
-fn shader_group_blend(group: &ShaderGroup) -> BlendMode {
-    if group.effect.name != crate::shader::GROUP_COMPOSITE_SHADER {
-        return BlendMode::PremultipliedAlpha;
-    }
-    match group
-        .effect
-        .uniforms
-        .get("blendMode")
-        .and_then(|values| values.first())
-        .copied()
-        .unwrap_or(0.0) as i32
-    {
-        1 => BlendMode::PremultipliedAdd,
-        2 => BlendMode::Screen,
-        3 => BlendMode::Multiply,
-        _ => BlendMode::PremultipliedAlpha,
-    }
 }
 
 fn next_shader_group(
@@ -4206,7 +4212,7 @@ fn effect_uniforms(command: &DrawCommand) -> EffectUniforms {
         negative_padding: [
             uniform("negative", 0, command.color.negative as u8 as f32),
             uniform("invertMask", 0, 0.0),
-            0.0,
+            uniform("mode", 0, 0.0),
             0.0,
         ],
     }
@@ -4281,7 +4287,6 @@ fn solid_command(
         clip_bounds,
         shader: None,
         mesh: None,
-        stencil: None,
         native_emote: None,
     }
 }
@@ -4594,7 +4599,6 @@ void ps() {
             clip_bounds: None,
             shader: None,
             mesh: None,
-            stencil: None,
             native_emote: None,
         };
         let mut frame = DrawList::new();
@@ -4683,7 +4687,6 @@ void ps() {
             clip_bounds: None,
             shader: None,
             mesh: None,
-            stencil: None,
             native_emote: None,
         };
         let mut frame = DrawList::new();
@@ -4757,7 +4760,6 @@ void ps() {
             clip_bounds: None,
             shader: None,
             mesh: None,
-            stencil: None,
             native_emote: None,
         };
         let mut frame = DrawList::new();
@@ -4842,7 +4844,6 @@ void ps() {
             clip_bounds: None,
             shader: None,
             mesh: None,
-            stencil: None,
             native_emote: None,
         });
         backend.begin_frame(FrameTarget::Main).unwrap();
@@ -4945,7 +4946,6 @@ void ps() {
             clip_bounds: None,
             shader: None,
             mesh: None,
-            stencil: None,
             native_emote: None,
         });
         backend.begin_frame(FrameTarget::Main).unwrap();
@@ -5003,7 +5003,6 @@ void ps() {
             clip_bounds: None,
             shader: None,
             mesh: None,
-            stencil: None,
             native_emote: None,
         });
         let _ = red;
@@ -5107,7 +5106,6 @@ void ps() {
             clip_bounds: None,
             shader: None,
             mesh: None,
-            stencil: None,
             native_emote: None,
         });
         backend.render(&frame);

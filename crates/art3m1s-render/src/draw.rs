@@ -164,6 +164,8 @@ pub enum BlendMode {
     NativeMultiply,
     /// Native E-Mote screen mode while preserving destination alpha.
     NativeScreen,
+    /// Add premultiplied source pixels while preserving destination alpha.
+    Plus,
     /// Replace RGB while preserving destination alpha.
     Opaque,
     Product,
@@ -218,6 +220,8 @@ pub struct ShaderGroup {
 pub enum LayerShaderGroupKind {
     Declared,
     Intermediate,
+    /// A whole E-mote model, which fades and blends as one picture.
+    Content,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -226,17 +230,9 @@ pub enum ShaderGroupKey {
         layer_id: String,
         kind: LayerShaderGroupKind,
     },
-    Stencil {
-        command: DrawCommandKey,
-    },
-}
-
-#[derive(Debug, Clone, PartialEq)]
-pub struct StencilMetadata {
-    pub namespace: u64,
-    pub source_label: String,
-    pub mask_labels: Vec<String>,
-    pub inverted: bool,
+    /// One step of drawing part of a layer's content. `step` counts the groups
+    /// of the layer.
+    Content { layer_id: String, step: u32 },
 }
 
 /// Per-sprite fixed-function state used by the native E-Mote renderer.
@@ -265,7 +261,6 @@ pub struct DrawCommand {
     pub clip_bounds: Option<[f32; 4]>,
     pub shader: Option<ShaderEffect>,
     pub mesh: Option<DrawMesh>,
-    pub stencil: Option<StencilMetadata>,
     pub native_emote: Option<NativeEmoteMaterial>,
 }
 
@@ -288,6 +283,27 @@ pub struct DrawCommandKey {
 /// Supplies commands for one scene layer. Frame construction visits each layer
 /// once, so callers can move command batches into the final draw list.
 pub type LayerDrawSource<'a> = dyn FnMut(&str) -> Vec<DrawCommand> + 'a;
+
+/// What a host draws into one layer, in the layer's coordinates.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct LayerContent {
+    pub commands: Vec<DrawCommand>,
+    pub mask_commands: Vec<DrawCommand>,
+    /// Ranges are relative to `commands` and `mask_commands`. Inner groups
+    /// come before the ones around them.
+    pub groups: Vec<ContentGroup>,
+}
+
+/// An effect applied to some commands of a [`LayerContent`] together.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ContentGroup {
+    pub commands: std::ops::Range<usize>,
+    pub masks: Option<std::ops::Range<usize>>,
+    pub effect: ShaderEffect,
+}
+
+/// Like [`LayerDrawSource`], for content with groups.
+pub type LayerContentSource<'a> = dyn FnMut(&str) -> LayerContent + 'a;
 
 /// Expanded triangle-list geometry for deformed sprites.
 ///
@@ -357,69 +373,6 @@ impl DrawList {
         self.shader_groups.push(group);
     }
 
-    pub fn materialize_stencil_groups(&mut self, effect_name: &str) {
-        let masked = self
-            .commands
-            .iter()
-            .enumerate()
-            .filter_map(|(index, command)| {
-                command
-                    .stencil
-                    .as_ref()
-                    .filter(|stencil| !stencil.mask_labels.is_empty())
-                    .map(|stencil| (index, self.command_key(index).cloned(), stencil.clone()))
-            })
-            .collect::<Vec<_>>();
-
-        for (index, command_key, stencil) in masked {
-            let content_center = command_center(&self.commands[index]);
-            let mask_start = self.mask_commands.len();
-            for label in &stencil.mask_labels {
-                let closest = self
-                    .commands
-                    .iter()
-                    .filter(|candidate| {
-                        candidate.stencil.as_ref().is_some_and(|metadata| {
-                            metadata.namespace == stencil.namespace
-                                && metadata.source_label == *label
-                        })
-                    })
-                    .min_by(|left, right| {
-                        center_distance_squared(left, content_center)
-                            .total_cmp(&center_distance_squared(right, content_center))
-                    });
-                if let Some(mask) = closest {
-                    let mut mask = mask.clone();
-                    mask.blend = BlendMode::Alpha;
-                    mask.color = ColorFilter::default();
-                    mask.shader = None;
-                    mask.stencil = None;
-                    self.mask_commands.push(mask);
-                }
-            }
-            let mask_end = self.mask_commands.len();
-            if mask_end == mask_start {
-                continue;
-            }
-            self.shader_groups.push(ShaderGroup {
-                key: command_key.map(|command| ShaderGroupKey::Stencil { command }),
-                start: index,
-                end: index + 1,
-                effect: ShaderEffect {
-                    name: effect_name.to_owned(),
-                    uniforms: BTreeMap::from([(
-                        "invertMask".into(),
-                        vec![f32::from(u8::from(stencil.inverted))],
-                    )]),
-                    mask_texture: None,
-                    user_texture: None,
-                },
-                clip_bounds: self.commands[index].clip_bounds,
-                mask_range: Some([mask_start, mask_end]),
-            });
-        }
-    }
-
     pub fn len(&self) -> usize {
         self.commands.len()
     }
@@ -427,15 +380,4 @@ impl DrawList {
     pub fn is_empty(&self) -> bool {
         self.commands.is_empty()
     }
-}
-
-fn command_center(command: &DrawCommand) -> glam::Vec2 {
-    command.transform.transform_point2(glam::Vec2::new(
-        command.clip.quad_size[0] * 0.5,
-        command.clip.quad_size[1] * 0.5,
-    ))
-}
-
-fn center_distance_squared(command: &DrawCommand, point: glam::Vec2) -> f32 {
-    command_center(command).distance_squared(point)
 }

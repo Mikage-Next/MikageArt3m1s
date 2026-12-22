@@ -67,6 +67,11 @@ fn compile_vulkan_shaders() {
             "vulkan_group.frag.spv",
         ),
         (
+            "backdrop_blend_fragment",
+            naga::ShaderStage::Fragment,
+            "vulkan_backdrop.frag.spv",
+        ),
+        (
             "rule_transition_fragment",
             naga::ShaderStage::Fragment,
             "vulkan_rule.frag.spv",

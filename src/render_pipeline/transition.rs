@@ -259,7 +259,6 @@ pub(crate) fn overlay_old_frame(
                 clip_bounds: None,
                 shader: Some(effect),
                 mesh: None,
-                stencil: None,
                 native_emote: None,
             });
         }
@@ -276,7 +275,6 @@ pub(crate) fn overlay_old_frame(
                 clip_bounds: None,
                 shader: None,
                 mesh: None,
-                stencil: None,
                 native_emote: None,
             });
         }

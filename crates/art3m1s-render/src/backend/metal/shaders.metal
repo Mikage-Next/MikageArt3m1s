@@ -124,6 +124,7 @@ fragment float4 sprite_fragment(
         float4 top = mix(uniforms.emote_color_tl, uniforms.emote_color_tr, local_uv.x);
         float4 bottom = mix(uniforms.emote_color_bl, uniforms.emote_color_br, local_uv.x);
         color *= mix(top, bottom, local_uv.y);
+        color.rgb = clamp(color.rgb, 0.0, 1.0);
         if (uniforms.emote_wipe.z > 0.5) {
             color.a = clamp(
                 color.a * uniforms.emote_wipe.x + uniforms.emote_wipe.y,
@@ -269,23 +270,73 @@ fragment float4 group_composite_fragment(
     constant EffectUniforms &uniforms [[buffer(1)]]) {
     float4 color = source.sample(linear_sampler, in.uv);
     float source_alpha = color.a;
-    float3 rgb = source_alpha > 0.0 ? color.rgb / source_alpha : float3(0.0);
+    // Light added over nothing has no alpha, but it is still there.
+    float coverage = source_alpha > 0.0 ? source_alpha : 1.0;
+    float3 rgb = color.rgb / coverage;
     rgb *= uniforms.color_multiply_grayscale.xyz;
     if (uniforms.color_multiply_grayscale.w != 0.0) {
         float gray = dot(rgb, float3(0.299, 0.587, 0.114));
         rgb = float3(gray);
     }
     if (uniforms.negative_padding.x != 0.0) {
-        rgb = float3(1.0) - rgb;
+        rgb = source_alpha > 0.0 ? float3(1.0) - rgb : float3(0.0);
     }
     float mask_alpha = mask.sample(linear_sampler, in.uv).a;
-    float output_alpha = mix(
-        source_alpha,
-        1.0,
-        uniforms.alpha_progress_vague_opaque.w) *
-        uniforms.alpha_progress_vague_opaque.x * mask_alpha;
-    return float4(rgb * output_alpha, output_alpha);
+    float opaque = uniforms.alpha_progress_vague_opaque.w;
+    float opacity = uniforms.alpha_progress_vague_opaque.x * mask_alpha;
+    return float4(
+        rgb * mix(coverage, 1.0, opaque) * opacity,
+        mix(source_alpha, 1.0, opaque) * opacity);
 }
+
+// SPDX-SnippetBegin
+// SPDX-License-Identifier: GPL-3.0-or-later
+constant float3 EMOTE_LUMA = float3(0.298912, 0.586611, 0.114478);
+
+// The blends 256 to 267 of E-mote, numbered from 0: b is below, c on top.
+float3 backdrop_combine(uint mode, float3 b, float3 c) {
+    const float3 one = float3(1.0);
+    const float tiny = 1e-6;
+    float3 r = b;
+    switch (mode) {
+        case 0: r = b + c; break;
+        case 1: r = b + c - one; break;
+        case 2: r = select(one - (one - b) * (one - c) * 2.0, b * c * 2.0, b < 0.5); break;
+        case 3: r = select(one - (one - b) * (one - c) * 2.0, b * c * 2.0, c < 0.5); break;
+        case 4: {
+            float3 e = select((one - c) * 2.0, 0.5 / max(c, tiny), c > 0.5);
+            r = select(pow(max(b, tiny), e), float3(0.0), (b <= 0.0) && (e > 0.0));
+            break;
+        }
+        case 5: r = b / max(one - c, tiny); break;
+        case 6: r = one - (one - b) / max(c, tiny); break;
+        case 7: r = max(b, c); break;
+        case 8: r = min(b, c); break;
+        case 9: r = abs(b - c); break;
+        case 10: r = b + c - 2.0 * b * c; break;
+        case 11: r = dot(b, EMOTE_LUMA) * c; break;
+        default: break;
+    }
+    return clamp(r, 0.0, 1.0);
+}
+
+// Source and picture below are premultiplied. The result replaces the target.
+fragment float4 backdrop_blend_fragment(
+    RasterData in [[stage_in]],
+    texture2d<float> source [[texture(0)]],
+    texture2d<float> below [[texture(1)]],
+    sampler linear_sampler [[sampler(0)]],
+    constant EffectUniforms &uniforms [[buffer(1)]]) {
+    float4 s = source.sample(linear_sampler, in.uv);
+    float4 d = below.sample(linear_sampler, in.uv);
+    if (s.a <= 0.0 || d.a <= 0.0) {
+        return d;
+    }
+    uint mode = uint(uniforms.negative_padding.z);
+    float3 r = backdrop_combine(mode, min(d.rgb / d.a, 1.0), min(s.rgb / s.a, 1.0)) * d.a;
+    return float4(mix(d.rgb, r, s.a), d.a);
+}
+// SPDX-SnippetEnd
 
 fragment float4 rule_transition_fragment(
     RasterData in [[stage_in]],

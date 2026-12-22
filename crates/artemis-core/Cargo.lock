@@ -29,20 +29,16 @@ name = "art3m1s-artemis-core"
 version = "0.4.0"
 dependencies = [
  "ab_glyph",
- "art3m1s-emote",
  "art3m1s-log",
  "art3m1s-render",
  "asb-interpreter",
  "encoding_rs",
  "glam",
  "image",
+ "mikage-motion",
  "serde",
  "serde_json",
 ]
-
-[[package]]
-name = "art3m1s-emote"
-version = "0.1.0-alpha.1"
 
 [[package]]
 name = "art3m1s-log"
@@ -55,7 +51,6 @@ dependencies = [
 name = "art3m1s-render"
 version = "0.1.0"
 dependencies = [
- "art3m1s-emote",
  "glam",
 ]
 
@@ -259,6 +254,14 @@ name = "memchr"
 version = "2.8.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cf8baf1c55e62ffcace7a9f06f4bd9cd3f0c4beb022d3b367256b91b87513d98"
+
+[[package]]
+name = "mikage-motion"
+version = "0.1.0"
+source = "git+https://github.com/Mikage-Next/MikageMotion?rev=84b451a26f28ee4613959ef30aa0f352296dcc5d#84b451a26f28ee4613959ef30aa0f352296dcc5d"
+dependencies = [
+ "miniz_oxide",
+]
 
 [[package]]
 name = "miniz_oxide"

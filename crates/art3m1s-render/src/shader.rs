@@ -63,6 +63,30 @@ pub(crate) fn sprite_sample_rect(command: &crate::draw::DrawCommand) -> [f32; 4]
 
 pub const ALPHA_MASK_SHADER: &str = "alpha-mask";
 pub const GROUP_COMPOSITE_SHADER: &str = "group-composite";
+/// Blends a group with the picture below it, which the shader reads, in a way
+/// the blend unit can't. `mode` is E-mote's blend number less 256. The group
+/// must be inside another one. Available on Metal and Vulkan; GL draws the
+/// group with plain alpha.
+pub const BACKDROP_BLEND_SHADER: &str = "backdrop-blend";
+
+/// How a finished group is drawn, from the `blendMode` uniform of its effect.
+pub fn group_blend(effect: &ShaderEffect) -> crate::draw::BlendMode {
+    use crate::draw::BlendMode;
+    if effect.name != GROUP_COMPOSITE_SHADER && effect.name != ALPHA_MASK_SHADER {
+        return BlendMode::PremultipliedAlpha;
+    }
+    let mode = effect.uniforms.get("blendMode").and_then(|v| v.first());
+    match mode.copied().unwrap_or(0.0) as i32 {
+        1 => BlendMode::PremultipliedAdd,
+        2 => BlendMode::Screen,
+        3 => BlendMode::Multiply,
+        4 => BlendMode::Plus,
+        5 => BlendMode::Subtract,
+        6 => BlendMode::NativeMultiply,
+        7 => BlendMode::NativeScreen,
+        _ => BlendMode::PremultipliedAlpha,
+    }
+}
 /// `[trans type=2]` rule-image transition shader identity.
 pub const RULE_TRANS_SHADER: &str = "rule-trans";
 

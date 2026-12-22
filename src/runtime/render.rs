@@ -248,7 +248,7 @@ impl CoreRuntime {
         let mut content_source = |layer_id: &str| emote_map.remove(layer_id).unwrap_or_default();
         let mut text_map = text_map;
         let mut text_source = |layer_id: &str| text_map.remove(layer_id).unwrap_or_default();
-        let content_for: Option<&mut crate::render_pipeline::LayerDrawSource<'_>> =
+        let content_for: Option<&mut crate::render_pipeline::LayerContentSource<'_>> =
             has_emote_commands.then_some(&mut content_source);
         let text_for: Option<&mut crate::render_pipeline::LayerDrawSource<'_>> =
             has_text_commands.then_some(&mut text_source);
@@ -273,7 +273,6 @@ impl CoreRuntime {
             self.stage_w,
             self.stage_h,
         );
-        frame.materialize_stencil_groups(crate::render_pipeline::shader::ALPHA_MASK_SHADER);
         let mut used_files = scene_snapshot
             .map(|(scene, _)| scene.collect_files())
             .unwrap_or_else(|| self.compositor.scene().collect_files());
@@ -678,7 +677,6 @@ fn opaque_occluder_bounds(
         )
         || command.shader.is_some()
         || command.mesh.is_some()
-        || command.stencil.is_some()
         || !opaque_textures.contains(&command.texture)
         || frame
             .shader_groups
@@ -837,6 +835,7 @@ fn shader_group_is_pixel_local(group: &crate::render_pipeline::draw::ShaderGroup
     matches!(
         group.effect.name.as_str(),
         crate::render_pipeline::shader::ALPHA_MASK_SHADER
+            | crate::render_pipeline::shader::BACKDROP_BLEND_SHADER
             | crate::render_pipeline::shader::GROUP_COMPOSITE_SHADER
     )
 }
@@ -1021,7 +1020,6 @@ mod tests {
             clip_bounds: None,
             shader: None,
             mesh: None,
-            stencil: None,
             native_emote: None,
         }
     }

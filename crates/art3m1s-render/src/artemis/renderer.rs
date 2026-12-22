@@ -332,7 +332,6 @@ impl<B: GpuBackend> SpriteRenderer<B> {
             clip_bounds: None,
             shader: blend.1,
             mesh: None,
-            stencil: None,
             native_emote: None,
         });
         let region = draw_active(&mut self.backend, &draw, DrawPass::Clear(clear_color));
@@ -422,7 +421,6 @@ fn prepare_draw_list(
                 .transpose()?
                 .flatten(),
             mesh: sprite.mesh.clone().map(|vertices| DrawMesh { vertices }),
-            stencil: None,
             native_emote: sprite.emote_material.clone(),
         })
     };

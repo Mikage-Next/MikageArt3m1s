@@ -257,17 +257,21 @@ uniform float opaque;
 void main() {
     vec4 c = texture(u_texture_fore, v_uv);
     float source_alpha = c.a;
-    vec3 rgb = source_alpha > 0.0 ? c.rgb / source_alpha : vec3(0.0);
+    // Light added over nothing has no alpha, but it is still there.
+    float coverage = source_alpha > 0.0 ? source_alpha : 1.0;
+    vec3 rgb = c.rgb / coverage;
     rgb *= colorMultiply;
     if (grayscale != 0.0) {
         float gray = dot(rgb, vec3(0.299, 0.587, 0.114));
         rgb = vec3(gray);
     }
     if (negative != 0.0) {
-        rgb = vec3(1.0) - rgb;
+        rgb = source_alpha > 0.0 ? vec3(1.0) - rgb : vec3(0.0);
     }
     float mask_alpha = texture(u_texture_mask, v_uv).a;
-    float output_alpha = mix(source_alpha, 1.0, opaque) * alpha * mask_alpha;
-    frag_color = vec4(rgb * output_alpha, output_alpha);
+    float opacity = alpha * mask_alpha;
+    frag_color = vec4(
+        rgb * mix(coverage, 1.0, opaque) * opacity,
+        mix(source_alpha, 1.0, opaque) * opacity);
 }
 "#;
