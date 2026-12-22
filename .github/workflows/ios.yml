@@ -1,0 +1,42 @@
+# Checks that the runtime builds for iOS as the app builds it: the shared
+# FFmpeg.xcframework first, then ArtemisRuntime.xcframework.
+name: iOS runtime
+on:
+  workflow_dispatch:
+  push:
+    branches: [mikage]
+permissions:
+  contents: read
+concurrency:
+  group: ios-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  build:
+    runs-on: macos-26
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: Mikage-Next/Mikage-Next
+          path: app
+      - uses: actions/checkout@v4
+        with:
+          path: app/Engine/ArtemisRuntime/Source
+      - name: Install tools
+        run: |
+          rustup toolchain install stable --profile minimal --target aarch64-apple-ios,aarch64-apple-ios-sim
+          rustup default stable
+          command -v ninja >/dev/null || brew install ninja
+          command -v cmake >/dev/null || brew install cmake
+      - uses: actions/cache@v4
+        id: ffmpeg
+        with:
+          path: app/build/FFmpeg.xcframework
+          key: ffmpeg-${{ hashFiles('app/scripts/build-ffmpeg-ios.sh', 'app/Engine/FFmpeg/**') }}
+      - name: Build FFmpeg
+        if: steps.ffmpeg.outputs.cache-hit != 'true'
+        run: bash app/scripts/build-ffmpeg-ios.sh
+      - name: Build the runtime
+        run: |
+          cp app/Engine/ArtemisRuntime/Source/.github/build-artemis-ios.sh app/scripts/
+          bash app/scripts/build-artemis-ios.sh
