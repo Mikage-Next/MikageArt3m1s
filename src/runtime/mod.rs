@@ -125,6 +125,12 @@ pub struct CoreRuntime {
     exit_requested: Arc<AtomicBool>,
     /// system.ini 的 SAVEPATH 原值（可能含反斜杠/CSIDL），由 load_project 捕获。
     project_savepath: Option<String>,
+    /// Replaces the SAVEPATH of system.ini; set by the host before loading.
+    savepath_override: Option<String>,
+    script_errors: u32,
+    /// Go on behind a failed Lua block, as the original engine does, instead
+    /// of running it again every frame.
+    skip_failed_lua: bool,
     /// system.ini 的 BOOT 脚本，由 load_project 捕获；gotitle 回标题时优先用它。
     boot_script: Option<String>,
     /// 规范化后的存档逻辑相对前缀（如 `save`/`savedata`），种入 `s.savepath`。
@@ -410,6 +416,9 @@ impl CoreRuntime {
             volumes: Arc::new(Mutex::new(HashMap::new())),
             exit_requested: Arc::new(AtomicBool::new(false)),
             project_savepath: None,
+            savepath_override: None,
+            script_errors: 0,
+            skip_failed_lua: false,
             boot_script: None,
             savepath: "save".to_string(),
             save_screenshot: None,

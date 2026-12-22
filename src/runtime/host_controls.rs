@@ -22,6 +22,24 @@ impl CoreRuntime {
         Self::with_host_backend(width, height, resources, gpu)
     }
 
+    /// The save folder a SAVEPATH of system.ini stands for.
+    pub fn save_folder(savepath: Option<&str>) -> String {
+        crate::save::sanitize_savepath(savepath)
+    }
+
+    /// The folder below the save directory; call before loading the project.
+    pub fn host_set_savepath(&mut self, savepath: String) {
+        self.savepath_override = Some(savepath);
+    }
+
+    pub fn script_errors(&self) -> u32 {
+        self.script_errors
+    }
+
+    pub fn host_skip_failed_lua(&mut self, enabled: bool) {
+        self.skip_failed_lua = enabled;
+    }
+
     pub fn automode_allowed(&self) -> bool {
         self.control.automode_allowed
     }

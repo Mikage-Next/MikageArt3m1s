@@ -64,6 +64,7 @@ pub(crate) fn decode_save(bytes: &[u8]) -> Result<SaveData, String> {
         audio: document.get("audio").map(audio),
         waiting_for_input: None,
         message_text: document.get("text").map(message_text),
+        scene_holds_menu: true,
     })
 }
 

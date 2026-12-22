@@ -17,7 +17,10 @@ Kept on purpose: the Vulkan backend (headless runs on Linux), the GL backend (op
 - `build.rs`, `src/lib.rs`, `src/ffi/mod.rs`, `src/host/logging.rs`: references to other engines removed.
 - Movie soundtracks: `video_audio_play` carries the movie's resource path (`file`) at once and `video_audio_stop` ends it; the Host decodes. Upstream decoded to a temporary WAV first (`decode_audio_to_wav`, removed; `PcmDecoder` streams).
 - `src/host/files.rs`: loose files and saves are found whatever their case.
-- `src/runtime/script.rs`: a finished `[video]` on a script line is stepped over; it played again before.
+- `src/runtime/script.rs`: a finished `[video]` on a script line is stepped over; it played again before. A failed Lua block can be stepped over (`host_skip_failed_lua`, as in the original engine); it ran again every frame before.
+- `crates/asb-interpreter/src/interpreter.rs`: a game that jumps away from the wait of a loaded save drops it; the first click was lost before.
+- `crates/art3m1s-render`: Metal and Vulkan draw a layer whose mask is missing, as GL does.
+- `src/runtime/project.rs`: the host can name the save folder (`host_set_savepath`).
 
 ## Added
 

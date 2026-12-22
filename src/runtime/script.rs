@@ -164,6 +164,12 @@ impl CoreRuntime {
                         self.interpreter.current_line(),
                         self.interpreter.call_stack().len()
                     );
+                    self.script_errors = self.script_errors.saturating_add(1);
+                    if self.skip_failed_lua
+                        && matches!(e, asb_interpreter::error::Error::LuaError(_))
+                    {
+                        self.interpreter.advance_line();
+                    }
                     break;
                 }
             }

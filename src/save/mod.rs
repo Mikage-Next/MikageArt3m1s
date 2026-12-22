@@ -84,6 +84,10 @@ pub struct SaveData {
     /// 点击等待时各消息层的再现标签。字形图集不可序列化，读档后重放这些标签。
     #[serde(default)]
     pub message_text: Option<MessageTextSnapshot>,
+    /// The scene still holds the save menu, so onLoad must find it in place to
+    /// close it. Ours is taken before a menu opens. Not part of the format.
+    #[serde(skip)]
+    pub scene_holds_menu: bool,
 }
 
 /// 一个消息层在存档时刻的当前页文本。
@@ -196,6 +200,7 @@ impl SaveData {
             audio: None,
             waiting_for_input: None,
             message_text: None,
+            scene_holds_menu: false,
         }
     }
 
@@ -306,6 +311,7 @@ mod tests {
             scene: Some(scene),
             waiting_for_input: None,
             message_text: None,
+            scene_holds_menu: false,
             audio: Some(AudioSnapshot {
                 bgm: Some(AudioChannelSnapshot {
                     id: "bgm".to_string(),
@@ -401,6 +407,7 @@ mod tests {
             audio: None,
             waiting_for_input: None,
             message_text: None,
+            scene_holds_menu: false,
         };
 
         assert!(checkpoint.is_ancestor_of(&data.current_script, &data.call_stack));
@@ -448,6 +455,7 @@ mod tests {
             audio: None,
             waiting_for_input: None,
             message_text: None,
+            scene_holds_menu: false,
         };
 
         let data = data.with_gameplay_checkpoint(&checkpoint);
@@ -479,6 +487,7 @@ mod tests {
             audio: None,
             waiting_for_input: None,
             message_text: None,
+            scene_holds_menu: false,
         };
         assert!(!checkpoint.is_ancestor_of(&data.current_script, &data.call_stack));
     }
@@ -548,6 +557,7 @@ mod tests {
             audio: None,
             waiting_for_input: None,
             message_text: None,
+            scene_holds_menu: false,
         };
 
         data.restore(&mut interpreter)

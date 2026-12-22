@@ -1112,7 +1112,8 @@ impl TextRenderer for GlyphTextRenderer {
             .map(|atlas| atlas.flush(p))
             .collect();
         if textures.iter().all(Option::is_none) {
-            crate::core_warn!("文本 atlas 纹理不可用，本帧文本不绘制");
+            // Blank text only: nothing was ever rasterised.
+            crate::core_debug!("文本 atlas 纹理不可用，本帧文本不绘制");
             return HashMap::new();
         }
         let mut out: HashMap<String, Vec<DrawCommand>> = HashMap::new();

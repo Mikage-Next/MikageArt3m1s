@@ -48,7 +48,10 @@ impl CoreRuntime {
             self.resize_stage(new_width, new_height)?;
         }
 
-        self.project_savepath = project.config().savepath.clone();
+        self.project_savepath = self
+            .savepath_override
+            .clone()
+            .or_else(|| project.config().savepath.clone());
         self.boot_script = Some(project.config().boot_script.clone());
         self.save_screenshot = None;
         self.loaded_font_face = None;

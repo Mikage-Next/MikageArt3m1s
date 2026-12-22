@@ -162,18 +162,48 @@ fn mount(game_dir: &Path) -> Result<HostResources, String> {
     Ok(resources)
 }
 
-fn pick_platform(ini: &[u8], wanted: Option<&str>) -> Result<(String, ProjectConfig), String> {
-    let load = |platform: &str| ProjectConfig::from_system_ini_bytes(ini, platform);
-    let platform = match wanted {
-        Some(platform) => platform.to_ascii_lowercase(),
-        None => ["android", "ios", "windows"]
-            .into_iter()
-            .find(|platform| load(platform).is_ok())
-            .unwrap_or("windows")
-            .to_string(),
+const PLATFORMS: [&str; 3] = ["android", "ios", "windows"];
+
+/// Boot steps a section of system.ini gets to prove itself. A PC release may
+/// keep the sections of the engine's template without the data behind them,
+/// and its boot script then fails at once.
+const TRIAL_STEPS: u32 = 12;
+
+fn section(ini: &[u8], platform: &str) -> Result<ProjectConfig, String> {
+    ProjectConfig::from_system_ini_bytes(ini, platform)
+        .map_err(|error| format!("system.ini: {error}"))
+}
+
+/// The sections worth booting, best first.
+fn candidates(ini: &[u8], wanted: Option<&str>) -> Vec<String> {
+    if let Some(platform) = wanted {
+        return vec![platform.to_ascii_lowercase()];
+    }
+    let found: Vec<String> = PLATFORMS
+        .into_iter()
+        .filter(|platform| section(ini, platform).is_ok())
+        .map(String::from)
+        .collect();
+    if found.is_empty() {
+        vec!["windows".into()]
+    } else {
+        found
+    }
+}
+
+/// The folder of another section, when the saves are there and `own` has none.
+fn existing_saves(save_dir: &Path, ini: &[u8], own: &str) -> Option<String> {
+    let filled = |name: &str| {
+        std::fs::read_dir(save_dir.join(name)).is_ok_and(|mut files| files.next().is_some())
     };
-    let config = load(&platform).map_err(|error| format!("system.ini: {error}"))?;
-    Ok((platform, config))
+    if filled(own) {
+        return None;
+    }
+    PLATFORMS
+        .into_iter()
+        .filter_map(|platform| section(ini, platform).ok())
+        .map(|config| CoreRuntime::save_folder(config.savepath.as_deref()))
+        .find(|name| name != own && filled(name))
 }
 
 impl Session {
@@ -186,13 +216,69 @@ impl Session {
                 config.game_dir.display()
             )
         })?;
-        let (platform, project) = pick_platform(&ini, config.platform.as_deref())?;
+        let platforms = candidates(&ini, config.platform.as_deref());
+        for platform in platforms.iter().take(platforms.len() - 1) {
+            // No lifecycle notice on the way out: a failed boot must not save.
+            let mut trial = match Self::boot(config, &resources, &ini, platform) {
+                Ok(session) => session,
+                Err(error) => {
+                    log::emit(log::WARN, &format!("[{platform}] does not load: {error}"));
+                    continue;
+                }
+            };
+            if trial.passes_trial() {
+                trial.skip_failed_lua();
+                return Ok(trial);
+            }
+            log::emit(
+                log::WARN,
+                &format!("[{platform}] of system.ini does not boot, trying the next section"),
+            );
+            trial.discard();
+        }
+        let platform = &platforms[platforms.len() - 1];
+        let mut session = Self::boot(config, &resources, &ini, platform)?;
+        session.skip_failed_lua();
+        Ok(session)
+    }
+
+    fn passes_trial(&mut self) -> bool {
+        for _ in 0..TRIAL_STEPS {
+            let status = self.step(1);
+            let errors = self.core().map_or(1, |runtime| runtime.script_errors());
+            if status != Status::Running || errors > 0 {
+                return false;
+            }
+        }
+        true
+    }
+
+    fn skip_failed_lua(&mut self) {
+        if let Some(runtime) = self.core() {
+            runtime.host_skip_failed_lua(true);
+        }
+    }
+
+    /// Ends the session without telling the game.
+    fn discard(mut self) {
+        self.runtime = None;
+    }
+
+    fn boot(
+        config: &Config,
+        resources: &HostResources,
+        ini: &[u8],
+        platform: &str,
+    ) -> Result<Self, String> {
+        let project = section(ini, platform)?;
+        let own = CoreRuntime::save_folder(project.savepath.as_deref());
+        let saves = existing_saves(&config.save_dir, ini, &own);
         let audio = Audio::new(resources.clone())?;
         let mut runtime = CoreRuntime::create_isolated(
             project.stage_width,
             project.stage_height,
             BackendSelection::PlatformDefault,
-            resources,
+            resources.clone(),
         )?;
         let host = runtime
             .host_session()
@@ -201,12 +287,16 @@ impl Session {
         host.set_debug(log::enabled(log::DEBUG));
         host.set_fallback_fonts(config.fonts.clone());
         runtime.set_runtime_media_enabled(true);
-        let loaded = runtime.load_project_bytes(&ini, &platform);
+        if let Some(name) = saves {
+            log::emit(log::INFO, &format!("using the saves in {name}/"));
+            runtime.host_set_savepath(name);
+        }
+        let loaded = runtime.load_project_bytes(ini, platform);
         let mut session = Self {
             runtime: Some(runtime),
             host,
             audio,
-            platform,
+            platform: platform.to_string(),
             queue: VecDeque::new(),
             pointer: (0, 0),
             held: HashSet::new(),

@@ -297,6 +297,13 @@ impl CoreRuntime {
             self.interpreter.hold_queued_input_wait();
         }
 
+        let mut scene = data.scene.clone();
+        if data.scene_holds_menu
+            && let Some(scene) = scene.take()
+        {
+            self.compositor.restore_scene(scene);
+        }
+
         // A reset keeps the Lua VM, but the game's boot flow may have cleared
         // its persistent globals before the next load.  The onLoad handler is
         // allowed to populate these tables from the restored variables, yet
@@ -319,7 +326,7 @@ impl CoreRuntime {
             .map_err(|e| format!("抽干读档标签失败: {e:?}"))?;
         let mut profile = crate::profiler::FrameProfile::default();
         self.flush_host_events(&mut profile);
-        if let Some(scene) = data.scene.clone() {
+        if let Some(scene) = scene {
             self.compositor.restore_scene(scene);
         }
         self.sync_layer_info_all();
